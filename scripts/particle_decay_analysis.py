@@ -48,11 +48,13 @@ Particle size bins analyzed (um):
     - Bin 11: 8.0-10.0
 
 Key Metrics Calculated:
-    - p: Particle penetration factor (dimensionless, 0-1 range); one value for
-      the primary concentration series (shared by E1/E2/E4), one for the
-      adjusted series (E3 only)
-    - beta_other: Effective other process loss rate (h-1); one value per bin
-      per variant (E4 reuses E1's, since beta has no volume term)
+    - p: Particle penetration factor (dimensionless, 0-1 range); fitted with
+      beta, one value per bin per variant (E4 reuses E1's). bin{n}_p_mean is
+      the E1 (outside) value; bin{n}_adjusted_p_mean is the E3 value
+    - beta_other: Aerosol loss rate (h-1); one value per bin per variant (E4
+      reuses E1's, since the fit has no volume term)
+    - ss_ratio: Pre-shower steady-state check of the fitted p and beta
+      (reported only)
     - E: Shower emission rate (particles/minute); one value per bin per variant
     - lambda_outside, lambda_entry: Air change rates from the CO2 decay analysis
       (co2_decay_analysis.py), used independently to bound E1 vs. E2 (h-1)
@@ -72,39 +74,29 @@ Methodology:
         V dC/dt = pQC_out - QC - beta_deposition CV + E
         dC/dt = p*lambda*C_out - lambda*C - beta_deposition*C + E/V
 
-    1. Calculate penetration factor (p):
-       - Use two averaging windows around each shower event (before and after)
-       - For Night events:
-           Before: 9pm (day before) to 2am (day of)
-           After:  9am (day of) to 2pm (day of)
-       - For Day events:
-           Before: 9am (day of) to 2pm (day of)
-           After:  9pm (day of) to 2am (next day)
-       - p = C_inside / C_outside (averaged over each window, zeros excluded)
-       - Final p = average of before and after window p values
-       - Allowable range: 0-1 (values > 1 are capped at 1)
-       - Computed independently on the primary series (E1/E2/E4) and the
-         adjusted series (E3)
-
-    2. Obtain air change rate (lambda):
+    1. Obtain air change rate (lambda):
        - Load lambda_outside and lambda_entry from CO2 decay analysis results
-       - Steps 3-6 below run once per variant; every lambda-dependent result
+       - Steps 2-6 below run once per variant; every lambda-dependent result
          is stored per variant rather than averaged
        - Units: h-1
 
-    3. Calculate other process rate (beta_other) when E=0:
-       - Use 2-hour window after shower ends (DEPOSITION_WINDOW_HOURS)
-       - Start time from peak concentration within the window to end of window
-       - Solve numerically for each time step:
-           beta = 1/dt - lambda - C_{t+1}/(C_t*dt) + p*lambda*(C_out,t/C_t)
-       - Collect all estimates <= MAX_OTHER_PROCESS_RATE (no lower bound to
-         avoid upward bias from excluding negative/noisy steps)
-       - Apply 5th-95th percentile trim to remove extreme outliers symmetrically
-       - Beta selected via R²-based single-step procedure (threshold 0.75):
-         unclamped trimmed mean → keep if R² ≥ 0.75; otherwise beta = NaN
-         (bin invalid, no Ct prediction)
-       - Report selected beta as mean beta for the event/bin
-       - Has no volume term: E4's beta_other equals E1's
+    2. Fit penetration factor (p) and aerosol loss rate (beta_other) together
+       (report Section 3.4.5.2; src.particle_calculations.fit_p_beta):
+       - Window: 1 h to 2 h after shower off (E = 0)
+       - Each pair of consecutive valid steps gives one Eq. 10 residual:
+           r_t = p*lambda*C_out,t + C_t*(1/dt - lambda - beta) - C_{t+1}/dt
+       - Minimize sum(r_t^2) by bounded linear least squares with
+         0 <= p <= 1 and -beta_lit <= beta <= 10*beta_lit, where beta_lit is
+         the Lai and Nazaroff (2000) deposition rate for the bin (BETA_LIT_H)
+       - Accept if the forward-Euler decay with the fitted p and beta gives
+         R² >= 0.75; otherwise p = beta = NaN (bin invalid, no Ct prediction)
+       - Pre-shower check (6 h to 1 h before shower on):
+           ss_ratio = (C_avg / C_out,avg) / (p*lambda / (lambda + beta))
+         reported only
+       - No volume term: E4 reuses E1's p and beta
+
+    3. Find peak time:
+       - Global argmax of indoor concentration from shower off to 2 h after
 
     4. Calculate emission rate (E) from shower start to peak concentration:
        - Use shower ON to peak concentration time within analysis window
@@ -140,11 +132,16 @@ Output Files:
     - particle_analysis_summary.xlsx: Multi-sheet workbook with:
         * all_results: Full results table (all metrics, all four variants,
           per event and bin)
-        * p_penetration: Penetration factors per event and bin (includes test_name);
-          primary series, one column per bin (E1/E2/E4 share this; E3's
-          independent p is in all_results only, as bin{n}_adjusted_p_mean)
-        * beta_deposition: Other process rates per event and bin (includes test_name);
-          outside/entry only, columns doubled as bin{n}_outside_beta_other / bin{n}_entry_beta_other
+        * p_penetration: Fitted penetration factors per event and bin (includes
+          test_name); doubled per source as bin{n}_outside_p / bin{n}_entry_p
+          (E3's p is in all_results only, as bin{n}_adjusted_p_mean)
+        * beta_deposition: Aerosol loss rates per event and bin (includes test_name);
+          outside/entry only, columns doubled as bin{n}_outside_beta_other / bin{n}_entry_beta_other,
+          with standard errors and bound flags
+        * steady_state_ratio: Pre-shower steady-state check per event and bin,
+          doubled per source
+        * table6: Per-bin summary for the report's Table 6 (beta_lit, mean and
+          SD of fitted beta and p, mean ss_ratio, valid-event and at-bound counts)
         * beta_r_squared: R² of forward Euler decay simulation (includes test_name);
           doubled per source like beta_deposition
         * E_emission: Emission rates per event and bin (includes test_name); doubled per source
@@ -218,6 +215,11 @@ Update log:
         invalid; threshold 0.80) to a single step: unclamped trimmed mean,
         kept if R² >= 0.75, else beta = NaN (bin invalid). No clamping or
         forced beta=0 fallback.
+    2026-12-09  p and beta now come from the joint bounded least-squares fit
+        (V2 report Section 3.4.5.2), once per variant; the 6 h window p and
+        per-step trimmed-mean beta are removed. Added the steady_state_ratio
+        and table6 sheets; p_penetration and beta_deposition sheets now carry
+        per-source fit columns.
 """
 
 import sys
@@ -253,11 +255,13 @@ from src.event_manager import (  # noqa: E402
 from src.particle_calculations import (  # noqa: E402
     BEDROOM_BATHROOM_VOLUME_M3,
     BEDROOM_VOLUME_M3,
+    BETA_LIT_H,
+    BETA_LOWER_FACTOR,
+    BETA_UPPER_FACTOR,
+    DECAY_R2_THRESHOLD,
     DEPOSITION_WINDOW_HOURS,
-    MAX_OTHER_PROCESS_RATE,
     MIN_POINTS_EMISSION,
     MIN_POINTS_OTHER_PROCESS,
-    MIN_POINTS_PENETRATION,
     PARTICLE_BINS,
     TIME_STEP_MINUTES,
 )
@@ -328,13 +332,17 @@ def run_particle_analysis(
     print(f"Bedroom volume (E1/E2/E3): {BEDROOM_VOLUME_M3} m^3")
     print(f"Bedroom+bathroom volume (E4): {BEDROOM_BATHROOM_VOLUME_M3} m^3")
     print(f"Time step: {TIME_STEP_MINUTES} minute(s)")
-    print("Penetration factor: averaged before/after windows (p capped at 1)")
     print(f"Deposition window: {DEPOSITION_WINDOW_HOURS} hour(s) after shower")
-    print("Beta selection: R²-based single-step (unclamped trimmed mean → invalid; threshold 0.75)")
-    print("\nValidation thresholds:")
-    print(f"  Max other process rate (beta_other): {MAX_OTHER_PROCESS_RATE} h^-1")
     print(
-        f"  Min data points: p={MIN_POINTS_PENETRATION}, beta_other={MIN_POINTS_OTHER_PROCESS}, E={MIN_POINTS_EMISSION}"
+        "p and beta: joint bounded least squares (Eq. 10), 1-2 h after shower off; "
+        f"0 <= p <= 1, {BETA_LOWER_FACTOR:g}*beta_lit <= beta <= {BETA_UPPER_FACTOR:g}*beta_lit"
+    )
+    print(f"  Accepted if decay R^2 >= {DECAY_R2_THRESHOLD}")
+    print("  beta_lit (h^-1, Lai and Nazaroff 2000): " + ", ".join(
+        f"bin{b}={v:.3g}" for b, v in BETA_LIT_H.items()
+    ))
+    print(
+        f"  Min data points: p/beta fit={MIN_POINTS_OTHER_PROCESS}, E={MIN_POINTS_EMISSION}"
     )
 
     # Set output directory
@@ -625,16 +633,65 @@ def _print_overall_summary(results_df: pd.DataFrame, results: list) -> None:
             print(f"  Valid events ({variant}): {len(valid_E)}/{len(results)}")
 
 
+def _build_table6(results_df: pd.DataFrame) -> pd.DataFrame:
+    """Per-bin summary of the p / beta fit for the report's Table 6.
+
+    Statistics are over events whose fit was accepted (beta not NaN) for that
+    bin and source. At-bound counts show how often the bounds, rather than
+    the data, set the value.
+
+    Parameters
+    ----------
+    results_df : pd.DataFrame
+        Unrenamed, unrounded results (one row per event).
+
+    Returns
+    -------
+    pd.DataFrame
+        One row per bin.
+    """
+    rows = []
+    for bin_num, info in PARTICLE_BINS.items():
+        beta_lit = BETA_LIT_H[bin_num]
+        row = {
+            "bin (um)": info["name"],
+            "beta_lit (h-1)": beta_lit,
+            "beta_lower_bound (h-1)": BETA_LOWER_FACTOR * beta_lit,
+            "beta_upper_bound (h-1)": BETA_UPPER_FACTOR * beta_lit,
+        }
+        for source in _LAMBDA_SOURCES:
+            prefix = f"bin{bin_num}_{source}"
+            beta_col = f"{prefix}_beta_other"
+            if beta_col not in results_df.columns:
+                continue
+            valid = results_df[results_df[beta_col].notna()]
+            beta = valid[beta_col]
+            p = valid[f"{prefix}_p"]
+            ss = valid[f"{prefix}_ss_ratio"]
+            row[f"{source}_n_valid"] = len(valid)
+            row[f"{source}_beta_mean (h-1)"] = beta.mean()
+            row[f"{source}_beta_sd (h-1)"] = beta.std()
+            row[f"{source}_n_beta_at_bound"] = int(valid[f"{prefix}_beta_at_bound"].astype(bool).sum())
+            row[f"{source}_p_mean (-)"] = p.mean()
+            row[f"{source}_p_sd (-)"] = p.std()
+            row[f"{source}_n_p_at_bound"] = int(valid[f"{prefix}_p_at_bound"].astype(bool).sum())
+            row[f"{source}_ss_ratio_mean (-)"] = ss.mean()
+            row[f"{source}_ss_ratio_sd (-)"] = ss.std()
+        rows.append(row)
+    return pd.DataFrame(rows)
+
+
 def _save_results(results_df: pd.DataFrame, output_dir: Path) -> None:
     """Save analysis results to Excel workbook with one sheet per metric.
 
     Every lambda-dependent metric is written twice per bin, once per source
     (bin{n}_outside_..., bin{n}_entry_...), bounding the result instead of
-    blending outside/entry into one average. Penetration factor (bin{n}_p_mean)
-    and peak_time are lambda-independent and stay single columns.
+    blending outside/entry into one average. p is fitted with beta, so it is
+    per source too; bin{n}_p_mean repeats the outside value for the
+    downstream figures. peak_time is lambda-independent.
 
     all_results additionally carries the adjusted (E3, bin{n}_adjusted_...,
-    including its own independent bin{n}_adjusted_p_mean/p_std/peak_time) and
+    including its own bin{n}_adjusted_p_mean/peak_time) and
     bathroom (E4, bin{n}_bathroom_...) emission-rate variants from
     src.particle_emission_variants; see scripts/particle_emission_variant_figures.py
     for their comparison figures. The per-metric sheets below (p_penetration
@@ -644,12 +701,15 @@ def _save_results(results_df: pd.DataFrame, output_dir: Path) -> None:
     Sheets written:
         all_results       - Full results table (all metrics, all four
                             variants, per event and bin)
-        p_penetration     - Penetration factors (outside/entry primary series
-                            only)
-        beta_deposition   - Other process rates (h⁻¹) per source: beta_other
-                            (R²-selected, NaN if invalid) and
-                            beta_other_raw_mean (unclamped trimmed mean,
-                            identical to beta_other when valid) per bin
+        p_penetration     - Fitted p, standard error, and at-bound flag per
+                            source
+        beta_deposition   - Aerosol loss rates (h⁻¹) per source: beta_other
+                            (NaN if decay R² < 0.75), beta_other_raw (fit
+                            value before the R² check), standard error, and
+                            at-bound flag
+        steady_state_ratio - Pre-shower ratio, measured and predicted sides,
+                            per source
+        table6            - Per-bin summary for the report's Table 6
         beta_r_squared    - R² of forward Euler decay simulation, per source
         E_emission        - Mean emission rates (#/min), per source
         E_total_particles - Total emitted particle counts per bin (E_total, #),
@@ -672,17 +732,15 @@ def _save_results(results_df: pd.DataFrame, output_dir: Path) -> None:
         "lambda_entry": "lambda_entry (h-1)",
     }
     for bin_num in PARTICLE_BINS.keys():
+        # bin{n}_p_mean is the outside (E1) fitted p; adjusted (E3) has its own.
         column_rename[f"bin{bin_num}_p_mean"] = f"bin{bin_num}_p_mean (-)"
-        column_rename[f"bin{bin_num}_p_std"] = f"bin{bin_num}_p_std (-)"
-        # adjusted (E3) uses its own independent p (different concentration
-        # series than outside/entry/bathroom's shared primary-series p).
         column_rename[f"bin{bin_num}_adjusted_p_mean"] = f"bin{bin_num}_adjusted_p_mean (-)"
-        column_rename[f"bin{bin_num}_adjusted_p_std"] = f"bin{bin_num}_adjusted_p_std (-)"
         for source in _LAMBDA_SOURCES + ("adjusted", "bathroom"):
             prefix = f"bin{bin_num}_{source}"
-            column_rename[f"{prefix}_beta_other"] = f"{prefix}_beta_other (h-1)"
-            column_rename[f"{prefix}_beta_other_raw_mean"] = f"{prefix}_beta_other_raw_mean (h-1)"
-            column_rename[f"{prefix}_beta_other_std"] = f"{prefix}_beta_other_std (h-1)"
+            for key in ("p", "p_raw", "p_se", "ss_ratio", "ss_measured", "ss_predicted"):
+                column_rename[f"{prefix}_{key}"] = f"{prefix}_{key} (-)"
+            for key in ("beta_other", "beta_other_raw", "beta_other_se"):
+                column_rename[f"{prefix}_{key}"] = f"{prefix}_{key} (h-1)"
             column_rename[f"{prefix}_E_mean"] = f"{prefix}_E_mean (#/min)"
             column_rename[f"{prefix}_E_std"] = f"{prefix}_E_std (#/min)"
             column_rename[f"{prefix}_E_total"] = f"{prefix}_E_total (#)"
@@ -697,19 +755,37 @@ def _save_results(results_df: pd.DataFrame, output_dir: Path) -> None:
         # Shared ID columns present on every sheet
         id_cols = ["event_number", "test_name", "shower_on"]
 
-        # Penetration factor is lambda-independent: one column per bin, no
-        # source suffix.
-        p_cols = id_cols + [f"bin{i}_p_mean (-)" for i in PARTICLE_BINS.keys()]
-
-        # Every other metric is doubled: one column per bin per source.
+        # p is fitted with beta, so every metric is doubled: one column group
+        # per bin per source.
+        p_cols = id_cols + [
+            col
+            for i in PARTICLE_BINS.keys()
+            for source in _LAMBDA_SOURCES
+            for col in (
+                f"bin{i}_{source}_p (-)",
+                f"bin{i}_{source}_p_se (-)",
+                f"bin{i}_{source}_p_at_bound",
+            )
+        ]
         beta_cols = id_cols + [
             col
             for i in PARTICLE_BINS.keys()
             for source in _LAMBDA_SOURCES
             for col in (
                 f"bin{i}_{source}_beta_other (h-1)",
-                f"bin{i}_{source}_beta_other_raw_mean (h-1)",
-                f"bin{i}_{source}_beta_step",
+                f"bin{i}_{source}_beta_other_raw (h-1)",
+                f"bin{i}_{source}_beta_other_se (h-1)",
+                f"bin{i}_{source}_beta_at_bound",
+            )
+        ]
+        ss_cols = id_cols + [
+            col
+            for i in PARTICLE_BINS.keys()
+            for source in _LAMBDA_SOURCES
+            for col in (
+                f"bin{i}_{source}_ss_ratio (-)",
+                f"bin{i}_{source}_ss_measured (-)",
+                f"bin{i}_{source}_ss_predicted (-)",
             )
         ]
         beta_r2_cols = id_cols + [
@@ -738,6 +814,10 @@ def _save_results(results_df: pd.DataFrame, output_dir: Path) -> None:
 
         results_df_export[p_cols].to_excel(writer, sheet_name="p_penetration", index=False)
         results_df_export[beta_cols].to_excel(writer, sheet_name="beta_deposition", index=False)
+        results_df_export[ss_cols].to_excel(writer, sheet_name="steady_state_ratio", index=False)
+        sf.apply_sig_figs_to_df(_build_table6(results_df)).to_excel(
+            writer, sheet_name="table6", index=False
+        )
         results_df_export[beta_r2_cols].to_excel(writer, sheet_name="beta_r_squared", index=False)
         results_df_export[E_cols].to_excel(writer, sheet_name="E_emission", index=False)
         results_df_export[E_total_cols].to_excel(

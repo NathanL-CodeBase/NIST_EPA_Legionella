@@ -10,11 +10,9 @@ geometry. beta_lit is the starting value of the beta_loss fit in Section
 3.4.5.2 of the V2 report, which bounds the fit to -beta_lit < beta_loss <
 10*beta_lit.
 
-Bedroom #1 geometry (CAD floor plan; both closet doors closed, so the walk-in
-closet is outside the control volume):
-    - Plan 12 ft 4.75 in (east-west) by 12 ft 9.25 in (north-south), 14.71 m^2
-    - Ceiling slopes from 2.1 m at the window wall to 2.7 m at the closet wall
-    - Volume BEDROOM_VOLUME_M3 (CAD) from src/particle_calculations.py
+The Bedroom #1 geometry lives in src/deposition_model.py (bedroom_surfaces)
+and the volume is BEDROOM_VOLUME_M3 (CAD) from src/particle_calculations.py.
+The beta_lit column is BETA_LIT_H, the same values the fit uses.
 
 Each bin is evaluated at its geometric-mean diameter, with the bin edges
 reported to show the spread across the bin. The starting value uses the
@@ -31,6 +29,8 @@ Institution: National Institute of Standards and Technology (NIST)
 Created: 2026-12-09
 Update log:
     2026-12-09  Created.
+    2026-12-09  Bedroom geometry moved to src/deposition_model.py; beta_lit
+        read from BETA_LIT_H in src/particle_calculations.py.
 """
 
 import sys
@@ -43,51 +43,24 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from src.data_paths import get_data_root  # noqa: E402
-from src.deposition_model import TYPICAL_FRICTION_VELOCITY_M_S, room_beta  # noqa: E402
-from src.particle_calculations import BEDROOM_VOLUME_M3, PARTICLE_BINS  # noqa: E402
+from src.deposition_model import (  # noqa: E402
+    S_PER_H,
+    TYPICAL_FRICTION_VELOCITY_M_S,
+    bedroom_surfaces,
+    room_beta,
+)
+from src.particle_calculations import (  # noqa: E402
+    BEDROOM_VOLUME_M3,
+    BETA_LIT_H,
+    PARTICLE_BINS,
+)
 
 UM = 1e-6
-S_PER_H = 3600.0
-INCH_M = 0.0254
-
-# Bedroom #1 plan dimensions from the CAD floor plan
-BEDROOM_EW_M = (12 * 12 + 4.75) * INCH_M
-BEDROOM_NS_M = (12 * 12 + 9.25) * INCH_M
-CEILING_LOW_M = 2.1  # window (north) wall
-CEILING_HIGH_M = 2.7  # closet (south) wall
 
 U_STAR_SENSITIVITY_M_S = (0.003, 0.03)
 
 # Values read from Lai and Nazaroff (2000) Fig. 5 for the V2 draft Table 6
 DRAFT_TABLE6_BETA_H = [0.007, 0.010, 0.014, 0.036, 0.072, 0.14, 0.25, 0.72]
-
-
-def bedroom_surfaces() -> dict:
-    """Bedroom #1 surface areas and volume for the deposition model.
-
-    The ceiling slopes along the north-south direction, so the east and west
-    walls are trapezoids and the ceiling area is the sloped length times the
-    east-west width.
-
-    Returns
-    -------
-    dict
-        Areas (m^2) and volume (m^3) keyed as ``room_beta`` expects.
-    """
-    mean_height = 0.5 * (CEILING_LOW_M + CEILING_HIGH_M)
-    walls = (
-        BEDROOM_EW_M * CEILING_LOW_M
-        + BEDROOM_EW_M * CEILING_HIGH_M
-        + 2.0 * BEDROOM_NS_M * mean_height
-    )
-    floor = BEDROOM_EW_M * BEDROOM_NS_M
-    ceiling = BEDROOM_EW_M * np.hypot(BEDROOM_NS_M, CEILING_HIGH_M - CEILING_LOW_M)
-    return {
-        "area_vertical_m2": walls,
-        "area_up_m2": floor,
-        "area_down_m2": ceiling,
-        "volume_m3": BEDROOM_VOLUME_M3,
-    }
 
 
 def fig5_room_surfaces() -> dict:
@@ -107,7 +80,7 @@ def beta_h(d_um: float, u_star: float, room: dict) -> float:
 
 def build_table() -> pd.DataFrame:
     """Compute beta_lit and its sensitivity for all 12 OPC-N3 bins."""
-    bedroom = bedroom_surfaces()
+    bedroom = bedroom_surfaces(BEDROOM_VOLUME_M3)
     fig5 = fig5_room_surfaces()
     u0 = TYPICAL_FRICTION_VELOCITY_M_S
     u_lo, u_hi = U_STAR_SENSITIVITY_M_S
@@ -115,7 +88,7 @@ def build_table() -> pd.DataFrame:
     rows = []
     for bin_num, info in PARTICLE_BINS.items():
         d_gm = float(np.sqrt(info["min"] * info["max"]))
-        beta_lit = beta_h(d_gm, u0, bedroom)
+        beta_lit = BETA_LIT_H[bin_num]
         rows.append(
             {
                 "bin": bin_num,
@@ -167,7 +140,7 @@ def to_markdown(df: pd.DataFrame) -> str:
 
 
 def main() -> None:
-    room = bedroom_surfaces()
+    room = bedroom_surfaces(BEDROOM_VOLUME_M3)
     print("Bedroom #1 surfaces:")
     for key, val in room.items():
         print(f"  {key}: {val:.2f}")

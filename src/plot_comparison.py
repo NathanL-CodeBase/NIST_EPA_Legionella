@@ -333,7 +333,7 @@ def _draw_categorical_comparison_boxplot(
 # Metric keys used by all five comparison families:
 #   emission_etotal    → bin{n}_E_total
 #   penetration_factor → bin{n}_p_mean
-#   deposition_rate    → bin{n}_beta_other_raw_mean
+#   deposition_rate    → bin{n}_{source}_beta_other
 # ---------------------------------------------------------------------------
 _COMPARISON_METRICS: "List[Tuple[str, str]]" = [
     ("emission_etotal", "emission_etotal"),

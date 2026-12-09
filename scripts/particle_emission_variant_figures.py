@@ -136,7 +136,7 @@ COMPARISON_PAIRS = [
 ]
 
 # (pair_stem, metric_key) combinations to skip. beta_other has no volume term
-# (see src.particle_calculations.calculate_other_process_rate), so the
+# (see src.particle_calculations.fit_p_beta), so the
 # outside_bathroom beta_other figure would be identical to outside's own
 # beta_other values in the entry_outside pair -- redundant, so it is dropped.
 SKIP_FIGURES = {("outside_bathroom", "beta")}
@@ -161,7 +161,7 @@ VARIANT_COLORS = {
 METRICS = {
     "beta": {
         "value_col": "bin{bin}_{variant}_beta_other (h-1)",
-        "std_col": "bin{bin}_{variant}_beta_other_std (h-1)",
+        "std_col": "bin{bin}_{variant}_beta_other_se (h-1)",
         "r2_col": "bin{bin}_{variant}_beta_other_r_squared",
         "y_label": "Other process rate β",
         "y_units": "h⁻¹",

@@ -10,16 +10,14 @@ These functions implement the numerical mass-balance analysis for individual
 particle size bins without any I/O or event management logic.
 
 Key Functions:
-    - get_penetration_windows: Compute before/after averaging windows for the
-      penetration factor based on shower time and time of day (Night vs. Day)
-    - calculate_penetration_factor: Estimate p = C_inside / C_outside from
-      quiet-period windows; zeros excluded, result capped at 1
     - find_peak_time: Locate the indoor concentration peak within the 0-2 h
       post-shower-off window; lambda-independent, shared by every source
-    - calculate_other_process_rate: Estimate beta (deposition + other losses)
-      numerically over the fixed 1-2 h post-shower-off window using an
-      R²-based single-step selection. Called once per lambda source
-      (outside, entry).
+    - fit_p_beta: Fit the penetration factor p and aerosol loss rate beta
+      together by bounded linear least squares on the Eq. 10 residuals over
+      the fixed 1-2 h post-shower-off window; accepted if the forward-Euler
+      decay R² >= 0.75. Called once per lambda source (outside, entry).
+    - calculate_steady_state_ratio: Pre-shower check of the fitted p and
+      beta (6 h to 1 h before shower on); reported only
     - calculate_emission_rate: Estimate E (#/min) from the shower-on-to-peak
       mass balance; reports mean, std, median, and trapezoidal E_total. Called
       once per lambda source, sharing the one find_peak_time result.
@@ -32,33 +30,29 @@ Processing Features:
       independently via PARTICLE_BINS configuration
     - All rate parameters (lambda, beta) use consistent h⁻¹ units; conversions
       to min⁻¹ applied internally where needed
-    - R²-based single-step beta selection (threshold 0.75): unclamped trimmed
-      mean, kept if R² ≥ 0.75; otherwise beta = NaN (bin invalid — no Ct
+    - Fit bounds 0 <= p <= 1 and -beta_lit <= beta <= 10*beta_lit, where
+      beta_lit (BETA_LIT_H) is the Lai and Nazaroff (2000) deposition rate
+      for Bedroom #1 (src/deposition_model.py)
+    - Fits with decay R² < 0.75 return p = beta = NaN (bin invalid — no Ct
       prediction plotted)
-    - Penetration windows span ~6 h each and are time-of-day-aware to capture
-      stable indoor/outdoor ratios without shower-influenced periods
     - Emission R² computed separately for the forward Euler emission-phase fit
 
 Methodology:
-    Step 1 - Penetration factor (p):
-        p = C_inside / C_outside averaged over before and after windows,
-        zeros excluded, result capped at 1.
-
-    Step 2 - Air change rate (lambda):
+    Step 1 - Air change rate (lambda):
         Loaded from CO2 decay analysis results (h⁻¹).
 
-    Step 3 - Other Process Rate (beta, numerical):
-        Using the 2-hour post-shower window (peak concentration to end):
-            (C_{t+1} - C_t)/dt = p*lambda*C_out,t - lambda*C_t - beta*C_t
-        Rearranged to solve for beta at each time step:
-            beta = 1/dt - lambda - C_{t+1}/(C_t*dt) + p*lambda*(C_out,t/C_t)
-        All estimates <= MAX_OTHER_PROCESS_RATE are collected (no lower bound,
-        so negative values from noise or rising-concentration steps are
-        included to avoid upward bias).  A 5th-95th percentile trim then
-        removes extreme outliers on both sides symmetrically.  Beta is then
-        selected via an R²-based single-step procedure (threshold 0.75): the
-        unclamped trimmed mean is kept if R² ≥ 0.75; otherwise beta = NaN
-        (bin invalid — no Ct prediction plotted).
+    Step 2 - Penetration factor and aerosol loss rate (p, beta; report
+    Section 3.4.5.2):
+        Over the window 1 h to 2 h after shower off (E = 0), each pair of
+        consecutive valid steps gives one residual of the discrete balance
+            r_t = p*lambda*C_out,t + C_t*(1/dt - lambda - beta) - C_{t+1}/dt
+        p and beta minimize sum(r_t^2) within the bounds above (BVLS). The
+        fit is accepted if a forward-Euler decay with the fitted values gives
+        R² >= 0.75. The pre-shower ratio (C_avg / C_out,avg) /
+        (p*lambda / (lambda + beta)) is reported as a check.
+
+    Step 3 - Peak time:
+        Global argmax of indoor concentration from shower off to 2 h after.
 
     Step 4 - Emission rate (E):
         Using the shower-on-to-peak window:
@@ -100,14 +94,23 @@ Update log:
         invalid; threshold 0.80) to a single step: unclamped trimmed mean,
         kept if R² >= 0.75, else beta = NaN. Removed the clamp-to->=0 and
         forced-beta=0 fallback steps.
+    2026-12-09  Replaced the 6 h window penetration factor
+        (calculate_penetration_factor, get_penetration_windows) and the
+        per-step trimmed-mean beta (calculate_other_process_rate) with the
+        joint bounded least-squares fit fit_p_beta (V2 report Section
+        3.4.5.2). Added calculate_steady_state_ratio and BETA_LIT_H. Removed
+        MAX_OTHER_PROCESS_RATE and MIN_POINTS_PENETRATION.
 """
 
 from datetime import datetime, timedelta
-from typing import Dict, List
+from typing import Dict, Optional
 
 import numpy as np
 import pandas as pd
 from scipy.integrate import trapezoid
+from scipy.optimize import lsq_linear
+
+from src.deposition_model import bin_beta_lit_h
 
 # =============================================================================
 # Configuration Constants
@@ -146,214 +149,34 @@ TIME_STEP_MINUTES = 1.0  # Time resolution for numerical calculations
 # Smoothing parameters (set to 0 to disable)
 ROLLING_WINDOW_MIN = 0  # Rolling average window in minutes (0 = no smoothing)
 
-# Validation thresholds
-# MAX_OTHER_PROCESS_RATE: upper cap on individual per-step beta estimates before
-# percentile-trimming.  Values above 5 h⁻¹ correspond to a half-life of
-# ~12 min for gravitational settling alone, which is physically unreasonable
-# for particles < 3 µm; these are almost certainly noise spikes.  Measured
-# β values in this study range from −1.0 to +2.5 h⁻¹, so 5 h⁻¹ provides
-# a generous but defensible upper bound.
-MAX_OTHER_PROCESS_RATE = 5.0  # Maximum reasonable β (h⁻¹)
+# Joint p / beta_loss fit (V2 report Section 3.4.5.2)
+# beta_lit: Lai and Nazaroff (2000) deposition rate for Bedroom #1 at each bin's
+# geometric-mean diameter and u* = 1 cm/s (src/deposition_model.py).
+BETA_LIT_H = {
+    bin_num: float(bin_beta_lit_h(info["min"], info["max"], BEDROOM_VOLUME_M3))
+    for bin_num, info in PARTICLE_BINS.items()
+}
+# Fit bounds: p in [0, 1]; beta in [-beta_lit, 10*beta_lit]. The negative lower
+# bound admits net growth of smaller particles into the bin (Dustin, 2026-12-09).
+P_BOUNDS = (0.0, 1.0)
+BETA_LOWER_FACTOR = -1.0
+BETA_UPPER_FACTOR = 10.0
+# Fits whose forward-Euler decay R² falls below this are marked invalid (report
+# Section 3.4.5.2 exclusion criterion).
+DECAY_R2_THRESHOLD = 0.75
+# Pre-shower steady-state check window, in hours before shower_on.
+STEADY_STATE_WINDOW_HOURS = (6.0, 1.0)
 
 # Minimum data point requirements
-# MIN_POINTS_PENETRATION: penetration windows are ~6 h long at 1-min resolution
-# (~360 data points); 10 is a very loose lower bound that only rejects windows
-# with severe data dropouts.
-MIN_POINTS_PENETRATION = 10  # Minimum points for penetration calculation
-# MIN_POINTS_OTHER_PROCESS: the 2-hr decay window contains ~120 points; 10 ensures
-# at least a few minutes of continuous decay data for a meaningful beta estimate.
-MIN_POINTS_OTHER_PROCESS = 10  # Minimum points for other process calculation
+# MIN_POINTS_OTHER_PROCESS: the 1-hr fit window contains ~60 points; 10 ensures
+# at least a few minutes of continuous decay data for a meaningful fit.
+MIN_POINTS_OTHER_PROCESS = 10  # Minimum points for the p / beta fit
+# MIN_POINTS_STEADY_STATE: the 5-hr check window contains ~300 points; 10 only
+# rejects windows with severe data dropouts.
+MIN_POINTS_STEADY_STATE = 10
 # MIN_POINTS_EMISSION: the shower-on-to-peak window can be as short as 2-3 min;
 # requiring at least 3 consecutive valid steps avoids single-point estimates.
 MIN_POINTS_EMISSION = 3  # Minimum points for emission calculation
-
-
-# =============================================================================
-# Penetration Factor Functions
-# =============================================================================
-
-
-def get_penetration_windows(
-    shower_on: datetime,
-    time_of_day: str,
-) -> List[tuple]:
-    """
-    Calculate penetration factor averaging windows based on shower time and time of day.
-
-    For Night events:
-        Before: 8pm (day before) to 2am (day of)   [6 h window]
-        After:  8am (day of) to 2pm (day of)        [6 h window]
-
-    For Day events:
-        Before: 8am (day of) to 2pm (day of)        [6 h window]
-        After:  8pm (day of) to 2am (next day)      [6 h window]
-
-    Parameters:
-        shower_on (datetime): Shower start time
-        time_of_day (str): "Night" or "Day"
-
-    Returns:
-        List of (window_start, window_end) tuples for before and after windows
-    """
-    shower_date = shower_on.replace(hour=0, minute=0, second=0, microsecond=0)
-
-    # Classify as night or day event
-    is_night_event = time_of_day == "Night" or (time_of_day == "" and shower_on.hour < 12)
-
-    if is_night_event:
-        # 3am event: before = 8pm (day before) to 2am (day of)  [6 h window]
-        #             after  = 8am (day of) to 2pm (day of)      [6 h window]
-        before_start = shower_date - timedelta(hours=4)  # 8pm day before
-        before_end = shower_date + timedelta(hours=2)  # 2am day of
-        after_start = shower_date + timedelta(hours=8)  # 8am day of
-        after_end = shower_date + timedelta(hours=14)  # 2pm day of
-    else:
-        # 3pm event: before = 8am (day of) to 2pm (day of)      [6 h window]
-        #             after  = 8pm (day of) to 2am (next day)    [6 h window]
-        before_start = shower_date + timedelta(hours=8)  # 8am day of
-        before_end = shower_date + timedelta(hours=14)  # 2pm day of
-        after_start = shower_date + timedelta(hours=20)  # 8pm day of
-        after_end = shower_date + timedelta(hours=26)  # 2am next day
-
-    return [(before_start, before_end), (after_start, after_end)]
-
-
-def _calculate_p_for_window(
-    particle_data: pd.DataFrame,
-    window_start: datetime,
-    window_end: datetime,
-    bin_num: int,
-) -> Dict:
-    """
-    Calculate penetration factor (p) for a single window.
-
-    p = C_inside / C_outside averaged over the window, excluding zero values.
-
-    Parameters:
-        particle_data (pd.DataFrame): DataFrame with particle concentrations
-        window_start (datetime): Start of analysis window
-        window_end (datetime): End of analysis window
-        bin_num (int): Particle bin number (0-11)
-
-    Returns:
-        Dict with p_mean, p_std, n_points, and optional skip_reason
-    """
-    bin_info = PARTICLE_BINS[bin_num]
-    col_inside = f"{bin_info['column']}_inside"
-    col_outside = f"{bin_info['column']}_outside"
-
-    # Filter to window
-    mask = (particle_data["datetime"] >= window_start) & (particle_data["datetime"] <= window_end)
-    window_data = particle_data[mask].copy()
-
-    if len(window_data) < MIN_POINTS_PENETRATION:
-        return {
-            "p_mean": np.nan,
-            "p_std": np.nan,
-            "n_points": len(window_data),
-            "skip_reason": f"Insufficient data: {len(window_data)} points (minimum {MIN_POINTS_PENETRATION} required)",
-        }
-
-    c_inside = np.asarray(window_data[col_inside].values, dtype=np.float64)
-    c_outside = np.asarray(window_data[col_outside].values, dtype=np.float64)
-
-    # Remove invalid points: exclude zeros and NaNs
-    valid_mask = (c_inside > 0) & (c_outside > 0) & (~np.isnan(c_inside)) & (~np.isnan(c_outside))
-
-    if np.sum(valid_mask) < MIN_POINTS_PENETRATION:
-        return {
-            "p_mean": np.nan,
-            "p_std": np.nan,
-            "n_points": int(np.sum(valid_mask)),
-            "skip_reason": f"Insufficient valid points: {np.sum(valid_mask)} (minimum {MIN_POINTS_PENETRATION} required)",
-        }
-
-    c_inside_valid = c_inside[valid_mask]
-    c_outside_valid = c_outside[valid_mask]
-
-    # Calculate p for each point
-    p_values = c_inside_valid / c_outside_valid
-
-    return {
-        "p_mean": float(np.mean(p_values)),
-        "p_std": float(np.std(p_values)),
-        "n_points": len(p_values),
-    }
-
-
-def calculate_penetration_factor(
-    particle_data: pd.DataFrame,
-    shower_on: datetime,
-    time_of_day: str,
-    bin_num: int,
-) -> Dict:
-    """
-    Calculate penetration factor (p) for a particle bin using before/after windows.
-
-    p = average of C_inside / C_outside from the before and after windows.
-    Zero concentration values are excluded. Values above 1 are capped at 1.
-
-    QA filters applied:
-        - MIN_POINTS_PENETRATION (10): minimum valid points per window; each
-          window spans ~6 h at 1-min resolution (~360 points), so this only
-          rejects windows with severe data dropouts.
-        - Zero/NaN concentrations excluded before computing ratios.
-        - p capped at 1.0 (physical upper bound for infiltration factor).
-
-    Window timing (see get_penetration_windows for exact offsets):
-        Night events: before = 8 pm (day before) → 2 am (day of);  [6 h]
-                      after  = 8 am → 2 pm (day of)                [6 h]
-        Day events:   before = 8 am → 2 pm (day of);               [6 h]
-                      after  = 8 pm (day of) → 2 am (next day)     [6 h]
-
-    Parameters:
-        particle_data (pd.DataFrame): DataFrame with particle concentrations
-        shower_on (datetime): Shower start time
-        time_of_day (str): "Day" or "Night" time classification
-        bin_num (int): Particle bin number (0-11)
-
-    Returns:
-        Dict: Dictionary with p_mean, p_std, n_points, n_windows; or
-              p_mean=NaN and skip_reason on failure
-    """
-    windows = get_penetration_windows(shower_on, time_of_day)
-
-    window_p_values = []
-    total_points = 0
-    skip_reasons = []
-
-    for i, (w_start, w_end) in enumerate(windows):
-        label = "before" if i == 0 else "after"
-        result = _calculate_p_for_window(particle_data, w_start, w_end, bin_num)
-
-        if not np.isnan(result.get("p_mean", np.nan)):
-            window_p_values.append(result["p_mean"])
-            total_points += result["n_points"]
-        else:
-            skip_reasons.append(f"{label}: {result.get('skip_reason', 'Unknown')}")
-
-    if not window_p_values:
-        return {
-            "p_mean": np.nan,
-            "p_std": np.nan,
-            "c_inside_mean": np.nan,
-            "c_outside_mean": np.nan,
-            "n_points": total_points,
-            "skip_reason": "; ".join(skip_reasons),
-        }
-
-    # Average across available windows, then cap at 1
-    p_avg = float(np.mean(window_p_values))
-    p_capped = min(p_avg, 1.0)
-
-    return {
-        "p_mean": p_capped,
-        "p_std": float(np.std(window_p_values)) if len(window_p_values) > 1 else 0.0,
-        "c_inside_mean": np.nan,
-        "c_outside_mean": np.nan,
-        "n_points": total_points,
-        "n_windows": len(window_p_values),
-    }
 
 
 # =============================================================================
@@ -419,221 +242,264 @@ def find_peak_time(
 
 
 # =============================================================================
-# Other Process Rate Functions
+# Penetration Factor and Aerosol Loss Rate (Joint Fit)
 # =============================================================================
 
 
-def calculate_other_process_rate(
+def _decay_r_squared(
+    c_inside: np.ndarray,
+    c_outside: np.ndarray,
+    p: float,
+    lambda_ach: float,
+    beta: float,
+    dt_h: float,
+) -> float:
+    """Forward-Euler R² of the decay (E = 0) against measured concentration.
+
+    Only rows where both concentrations are finite are used, and they are
+    treated as consecutive steps, matching the acceptance check in report
+    Section 3.4.5.2. The simulation is floored at zero.
+
+    Parameters
+    ----------
+    c_inside, c_outside : np.ndarray
+        Indoor and outdoor concentrations over the fit window (#/cm³).
+    p : float
+        Penetration factor (-).
+    lambda_ach : float
+        Air change rate (h⁻¹).
+    beta : float
+        Aerosol loss rate (h⁻¹).
+    dt_h : float
+        Time step (h).
+
+    Returns
+    -------
+    float
+        R² of predicted versus measured, or NaN if undefined.
+    """
+    valid = np.isfinite(c_inside) & np.isfinite(c_outside)
+    c_in = c_inside[valid]
+    c_out = c_outside[valid]
+    if len(c_in) < 2:
+        return np.nan
+    sim = np.empty(len(c_in))
+    sim[0] = c_in[0]
+    for j in range(len(sim) - 1):
+        dCdt = p * lambda_ach * c_out[j] - sim[j] * (lambda_ach + beta)
+        sim[j + 1] = max(sim[j] + dt_h * dCdt, 0.0)
+    ss_res = float(np.sum((c_in - sim) ** 2))
+    ss_tot = float(np.sum((c_in - np.mean(c_in)) ** 2))
+    return 1.0 - ss_res / ss_tot if ss_tot > 0 else np.nan
+
+
+def fit_p_beta(
     particle_data: pd.DataFrame,
     window_start: datetime,
     window_end: datetime,
     bin_num: int,
-    p: float,
     lambda_ach: float,
+    beta_lit: Optional[float] = None,
 ) -> Dict:
     """
-    Calculate other process rate (beta_other) using a numerical step-by-step approach.
+    Fit the penetration factor p and aerosol loss rate beta together.
 
-    At each consecutive time step in the fixed post-shower decay window
-    (``window_start`` to ``window_end``, 1 h to 2 h after shower off — see
-    Section 3.4.6) the mass balance (with E = 0) is rearranged to solve for
-    beta:
+    Implements report Section 3.4.5.2. With the shower off (E = 0), each pair
+    of consecutive valid steps in the fit window gives one residual of the
+    discrete mass balance (report Eq. 10):
 
-        (C_{t+1} - C_t)/dt = p*lambda*C_out,t - lambda*C_t - beta*C_t
+        r_t = p*lambda*C_out,t + C_t*(1/dt - lambda - beta) - C_{t+1}/dt
 
-        => beta = 1/dt - lambda - C_{t+1}/(C_t*dt) + p*lambda*(C_out,t/C_t)
+    The residual is linear in p and beta, so the bounded least-squares
+    problem
 
-    where dt is the time step in hours and C_out,t is the measured outdoor
-    concentration at time t (time-varying, not averaged). Unlike the emission
-    rate and Ct prediction steps, this window does not depend on the
-    concentration peak — the room is assumed uniform enough for the mass
-    balance to hold by construction, per Section 3.4.3.
+        min sum(r_t^2)  subject to  0 <= p <= 1,
+                                    -beta_lit <= beta <= 10*beta_lit
 
-    All per-step estimates at or below MAX_OTHER_PROCESS_RATE are collected
-    (no lower bound — negative values from noise or brief concentration
-    rises are retained to avoid upward bias).  A symmetric 5th–95th
-    percentile trim then removes extreme outliers on both sides.  R² is
-    computed from a forward Euler simulation using the trimmed-mean beta
-    and the measured (time-varying) outdoor concentration.
+    is solved exactly with scipy.optimize.lsq_linear (BVLS). beta_lit is the
+    Lai and Nazaroff (2000) deposition rate for the bin (BETA_LIT_H); the
+    negative lower bound admits net growth of smaller particles into the bin.
 
-    QA filters applied:
-        - MIN_POINTS_OTHER_PROCESS (10): minimum valid data points in the
-          window; the 1-hr window at 1-min resolution yields ~60 points, so
-          10 rejects only severe dropouts.
-        - MAX_OTHER_PROCESS_RATE (5.0 h⁻¹): upper cap on per-step estimates;
-          values above this are physically unreasonable for sub-3 µm particles
-          and indicate measurement noise spikes.
-        - 5th–95th percentile trim on the retained estimates to remove
-          symmetric extreme outliers without introducing directional bias.
-        - R²-based single-step beta selection (threshold = 0.75):
-          Simulate forward with the unclamped trimmed-mean beta (may be
-          negative — negative values represent net particle growth,
-          coagulation / condensation > settling).  If R² ≥ 0.75, accept this
-          beta.  Otherwise the bin is invalid — return beta = NaN.  Downstream
-          code skips Ct prediction and emission calculation for this bin, and
-          omits its predicted curve from figures.  No clamping or forced
-          beta = 0 fallback is attempted: a bin either fits well at the raw
-          trimmed-mean beta, or it is marked invalid rather than forcing a
-          beta value that does not actually describe the decay.
-        - c_t <= 0 steps skipped (division by c_t unstable).
+    The fit is accepted if the forward-Euler decay simulated with the fitted
+    p and beta reproduces the measured concentration with R² >= 0.75
+    (DECAY_R2_THRESHOLD). Otherwise p and beta are returned as NaN (bin
+    invalid; downstream code skips the emission rate and Ct prediction) and
+    the raw fit values are kept in p_raw and beta_raw for diagnostics.
+
+    Standard errors come from the unconstrained least-squares covariance,
+    s² (AᵀA)⁻¹ with s² = RSS / (n - 2). They are not meaningful for a
+    parameter that ends on a bound; see p_at_bound and beta_at_bound.
 
     Parameters:
         particle_data (pd.DataFrame): DataFrame with particle concentrations
-        window_start (datetime): Start of the beta fit window (shower_off + 1 h)
-        window_end (datetime): End of the beta fit window (shower_off + 2 h)
+        window_start (datetime): Start of the fit window (shower_off + 1 h)
+        window_end (datetime): End of the fit window (shower_off + 2 h)
         bin_num (int): Particle bin number (0-11)
-        p (float): Penetration factor
-        lambda_ach (float): Air change rate (h⁻¹) — outside-source or
-            entry-source, per the caller; this function only ever sees one
-            scalar and is called once per source
-    Returns:
-        Dict: Dictionary with beta (unclamped trimmed mean if R² ≥ 0.75, may
-              be negative; NaN if R² < 0.75 — meaning the bin is invalid and
-              no Ct prediction should be plotted), beta_raw_mean (unclamped
-              trimmed mean), beta_std, beta_r_squared, beta_step ("a" if
-              accepted, NaN if the bin is invalid), n_points, and
-              c_steady_state; or NaN values + skip_reason on failure
-    """
-    bin_info = PARTICLE_BINS[bin_num]
-    col_inside = f"{bin_info['column']}_inside"
-    col_outside = f"{bin_info['column']}_outside"
+        lambda_ach (float): Air change rate (h⁻¹) for one CO2 source
+        beta_lit (float, optional): Literature loss rate (h⁻¹) that sets the
+            beta bounds; defaults to BETA_LIT_H[bin_num]
 
-    _nan_result = {
+    Returns:
+        Dict with p, beta (NaN if rejected), p_raw, beta_raw, p_se, beta_se,
+        p_at_bound, beta_at_bound, fit_rss, beta_r_squared, beta_lit,
+        n_points, c_steady_state; plus skip_reason on failure or rejection
+    """
+    if beta_lit is None:
+        beta_lit = BETA_LIT_H[bin_num]
+
+    result = {
+        "p": np.nan,
         "beta": np.nan,
-        "beta_raw_mean": np.nan,
-        "beta_std": np.nan,
+        "p_raw": np.nan,
+        "beta_raw": np.nan,
+        "p_se": np.nan,
+        "beta_se": np.nan,
+        "p_at_bound": False,
+        "beta_at_bound": False,
+        "fit_rss": np.nan,
         "beta_r_squared": np.nan,
-        "beta_step": np.nan,
+        "beta_lit": beta_lit,
         "n_points": 0,
         "c_steady_state": np.nan,
     }
 
-    # Filter to the fixed beta fit window
+    bin_info = PARTICLE_BINS[bin_num]
+    col_inside = f"{bin_info['column']}_inside"
+    col_outside = f"{bin_info['column']}_outside"
+
     mask = (particle_data["datetime"] >= window_start) & (particle_data["datetime"] <= window_end)
-    decay_data = particle_data[mask].copy()
+    window_data = particle_data[mask]
+    c_inside = np.asarray(window_data[col_inside].values, dtype=np.float64)
+    c_outside = np.asarray(window_data[col_outside].values, dtype=np.float64)
 
-    if len(decay_data) < MIN_POINTS_OTHER_PROCESS:
-        return {
-            **_nan_result,
-            "n_points": len(decay_data),
-            "skip_reason": (
-                f"Insufficient data: {len(decay_data)} points "
-                f"(minimum {MIN_POINTS_OTHER_PROCESS} required)"
-            ),
-        }
+    dt_h = TIME_STEP_MINUTES / 60.0
+    c_t = c_inside[:-1]
+    c_next = c_inside[1:]
+    c_out_t = c_outside[:-1]
+    valid = np.isfinite(c_t) & np.isfinite(c_next) & np.isfinite(c_out_t)
+    n = int(np.sum(valid))
+    result["n_points"] = n
 
-    c_inside = np.asarray(decay_data[col_inside].values, dtype=np.float64)
-    c_outside = np.asarray(decay_data[col_outside].values, dtype=np.float64)
-
-    if not np.any(~np.isnan(c_inside)):
-        return {
-            **_nan_result,
-            "skip_reason": "No valid concentration data in window",
-        }
-
-    c_outside_mean = float(np.nanmean(c_outside))
-
-    # Numerical approach: solve for beta at each consecutive time step.
-    # From the discrete mass balance (E = 0):
-    #   beta = 1/dt_h - lambda - C_{t+1}/(C_t * dt_h) + p*lambda*(C_out,t/C_t)
-    # where dt_h is the time step in hours.
-    #
-    # All estimates at or below MAX_OTHER_PROCESS_RATE are collected (no lower
-    # bound, so negative values from noisy or rising-concentration steps are
-    # included).  A 5th–95th percentile trim is then applied to remove
-    # extreme outliers on both sides without introducing directional bias.
-    dt_h = TIME_STEP_MINUTES / 60.0  # time step in hours
-    beta_raw = []
-    for i in range(len(c_inside) - 1):
-        c_t = c_inside[i]
-        c_t_next = c_inside[i + 1]
-        c_out_t = c_outside[i]
-
-        # Skip invalid or near-zero concentrations (division by c_t unstable)
-        if np.isnan(c_t) or np.isnan(c_t_next) or np.isnan(c_out_t) or c_t <= 0:
-            continue
-
-        beta_t = (
-            (1.0 / dt_h) - lambda_ach - (c_t_next / (c_t * dt_h)) + p * lambda_ach * (c_out_t / c_t)
+    if n < MIN_POINTS_OTHER_PROCESS:
+        result["skip_reason"] = (
+            f"Insufficient valid steps: {n} (minimum {MIN_POINTS_OTHER_PROCESS} required)"
         )
+        return result
 
-        # Reject only unphysically large positive outliers
-        if beta_t <= MAX_OTHER_PROCESS_RATE:
-            beta_raw.append(beta_t)
+    c_t, c_next, c_out_t = c_t[valid], c_next[valid], c_out_t[valid]
+    A = np.column_stack([lambda_ach * c_out_t, -c_t])
+    b = c_next / dt_h - c_t * (1.0 / dt_h - lambda_ach)
 
-    if len(beta_raw) < MIN_POINTS_OTHER_PROCESS:
-        return {
-            **_nan_result,
-            "n_points": len(beta_raw),
-            "skip_reason": (
-                f"Insufficient valid beta estimates: {len(beta_raw)} "
-                f"(minimum {MIN_POINTS_OTHER_PROCESS} required)"
-            ),
-        }
+    lower = [P_BOUNDS[0], BETA_LOWER_FACTOR * beta_lit]
+    upper = [P_BOUNDS[1], BETA_UPPER_FACTOR * beta_lit]
+    fit = lsq_linear(A, b, bounds=(lower, upper), method="bvls")
+    p_fit, beta_fit = (float(x) for x in fit.x)
+    rss = float(np.sum((A @ fit.x - b) ** 2))
 
-    # Percentile trim (5th–95th) to remove outliers without directional bias
-    beta_arr = np.array(beta_raw, dtype=np.float64)
-    p5 = float(np.percentile(beta_arr, 5))
-    p95 = float(np.percentile(beta_arr, 95))
-    beta_trimmed = beta_arr[(beta_arr >= p5) & (beta_arr <= p95)]
+    result["p_raw"] = p_fit
+    result["beta_raw"] = beta_fit
+    result["p_at_bound"] = bool(fit.active_mask[0] != 0)
+    result["beta_at_bound"] = bool(fit.active_mask[1] != 0)
+    result["fit_rss"] = rss
 
-    if len(beta_trimmed) == 0:
-        beta_trimmed = beta_arr  # fall back to full set if trim removes everything
+    if n > 2:
+        cov = rss / (n - 2) * np.linalg.pinv(A.T @ A)
+        result["p_se"] = float(np.sqrt(max(cov[0, 0], 0.0)))
+        result["beta_se"] = float(np.sqrt(max(cov[1, 1], 0.0)))
 
-    beta_mean = float(np.mean(beta_trimmed))
-    beta_std_val = float(np.std(beta_trimmed))
+    r2 = _decay_r_squared(c_inside, c_outside, p_fit, lambda_ach, beta_fit, dt_h)
+    result["beta_r_squared"] = r2
 
-    # Prepare valid data arrays for the R² forward-Euler simulation.
-    valid = ~np.isnan(c_inside) & ~np.isnan(c_outside)
-    c_inside_valid = c_inside[valid]
-    c_outside_valid = c_outside[valid]
+    if np.isnan(r2) or r2 < DECAY_R2_THRESHOLD:
+        result["skip_reason"] = (
+            f"Decay R² {r2:.2f} below {DECAY_R2_THRESHOLD} (p = {p_fit:.2f}, "
+            f"beta = {beta_fit:.3g} h⁻¹)"
+        )
+        return result
 
-    def _r2_for_beta(b: float) -> float:
-        """Forward Euler R² for a given beta (c ≥ 0 floor applied)."""
-        if len(c_inside_valid) < 2:
-            return np.nan
-        sim = np.zeros(len(c_inside_valid))
-        sim[0] = c_inside_valid[0]
-        for j in range(len(sim) - 1):
-            c_t = sim[j]
-            c_out_t = c_outside_valid[j]
-            dCdt = p * lambda_ach * c_out_t - c_t * (lambda_ach + b)
-            sim[j + 1] = max(c_t + dt_h * dCdt, 0.0)
-        ss_res = float(np.sum((c_inside_valid - sim) ** 2))
-        ss_tot = float(np.sum((c_inside_valid - np.mean(c_inside_valid)) ** 2))
-        return 1.0 - ss_res / ss_tot if ss_tot > 0 else np.nan
+    result["p"] = p_fit
+    result["beta"] = beta_fit
+    total_loss = lambda_ach + beta_fit
+    if total_loss > 0:
+        result["c_steady_state"] = float(
+            p_fit * lambda_ach * np.nanmean(c_outside) / total_loss
+        )
+    return result
 
-    # R²-based single-step beta selection (threshold = 0.75).
-    # Unclamped trimmed-mean beta (may be negative → particle growth) is kept
-    # if R² >= 0.75; otherwise the bin is invalid (beta returned as NaN).
-    # beta_step records whether the beta was accepted ("a") for traceability.
-    R2_THRESHOLD = 0.75
-    r2_a = _r2_for_beta(beta_mean)
-    if not np.isnan(r2_a) and r2_a >= R2_THRESHOLD:
-        beta_val = beta_mean
-        r_squared = r2_a
-        beta_step = "a"
-    else:
-        # Bin is invalid — return NaN so downstream code skips Ct prediction
-        # and omits the predicted curve. beta_r_squared is still recorded for
-        # diagnostics (R² of the unclamped trimmed-mean beta that failed).
-        beta_val = np.nan
-        r_squared = r2_a
-        beta_step = np.nan
 
-    # Steady-state concentration (using mean outdoor concentration)
-    total_loss = lambda_ach + beta_val
-    c_steady_state = p * lambda_ach * c_outside_mean / total_loss if total_loss > 0 else 0.0
+def calculate_steady_state_ratio(
+    particle_data: pd.DataFrame,
+    shower_on: datetime,
+    bin_num: int,
+    p: float,
+    lambda_ach: float,
+    beta: float,
+) -> Dict:
+    """
+    Pre-shower steady-state check of a fitted p and beta.
 
-    return {
-        "beta": beta_val,
-        "beta_raw_mean": beta_mean,
-        "beta_std": beta_std_val,
-        "beta_r_squared": r_squared,
-        "beta_step": beta_step,
-        "n_points": len(beta_trimmed),
-        "c_steady_state": float(c_steady_state),
-    }
+    With no indoor source and steady concentrations, the mass balance gives
+    (report Section 3.4.5.2):
+
+        C_avg / C_out,avg = p*lambda / (lambda + beta)
+
+    The ratio of the measured left side to the predicted right side is
+    computed over STEADY_STATE_WINDOW_HOURS before shower_on (6 h to 1 h
+    before), using the post-shower lambda. A value near 1 means the fitted
+    p and beta also describe the quiet pre-shower period. The ratio is
+    reported only; it does not exclude events.
+
+    Parameters:
+        particle_data (pd.DataFrame): DataFrame with particle concentrations
+        shower_on (datetime): Shower start time
+        bin_num (int): Particle bin number (0-11)
+        p (float): Fitted penetration factor (-)
+        lambda_ach (float): Air change rate (h⁻¹)
+        beta (float): Fitted aerosol loss rate (h⁻¹)
+
+    Returns:
+        Dict with ss_ratio, ss_measured (C_avg / C_out,avg), ss_predicted
+        (p*lambda / (lambda + beta)), and n_points; NaN values and
+        skip_reason on failure
+    """
+    result = {"ss_ratio": np.nan, "ss_measured": np.nan, "ss_predicted": np.nan, "n_points": 0}
+
+    if any(np.isnan(v) for v in (p, lambda_ach, beta)) or lambda_ach + beta <= 0:
+        result["skip_reason"] = "No valid p, lambda, and beta for the steady-state check"
+        return result
+
+    bin_info = PARTICLE_BINS[bin_num]
+    col_inside = f"{bin_info['column']}_inside"
+    col_outside = f"{bin_info['column']}_outside"
+
+    hours_before_start, hours_before_end = STEADY_STATE_WINDOW_HOURS
+    start = shower_on - timedelta(hours=hours_before_start)
+    end = shower_on - timedelta(hours=hours_before_end)
+    mask = (particle_data["datetime"] >= start) & (particle_data["datetime"] <= end)
+    window_data = particle_data[mask]
+    c_in = np.asarray(window_data[col_inside].values, dtype=np.float64)
+    c_out = np.asarray(window_data[col_outside].values, dtype=np.float64)
+    valid = np.isfinite(c_in) & np.isfinite(c_out)
+    n = int(np.sum(valid))
+    result["n_points"] = n
+
+    if n < MIN_POINTS_STEADY_STATE:
+        result["skip_reason"] = (
+            f"Insufficient pre-shower data: {n} points (minimum {MIN_POINTS_STEADY_STATE})"
+        )
+        return result
+
+    c_out_mean = float(np.mean(c_out[valid]))
+    if c_out_mean <= 0:
+        result["skip_reason"] = "Mean outdoor concentration is zero"
+        return result
+
+    measured = float(np.mean(c_in[valid])) / c_out_mean
+    predicted = p * lambda_ach / (lambda_ach + beta)
+    result["ss_measured"] = measured
+    result["ss_predicted"] = predicted
+    result["ss_ratio"] = measured / predicted if predicted > 0 else np.nan
+    return result
 
 
 # =============================================================================

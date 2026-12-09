@@ -17,7 +17,7 @@ not run directly.
               (bin{n}_entry_*)
     E(t)3     lambda_outside          adjusted (ratio-corrected      36.1086 m3
               (bin{n}_adjusted_*)     C_adjusted_room(t))
-    E(t)4     lambda_outside          primary (same series as E1)   54.5868 m3
+    E(t)4     lambda_outside          primary (same series as E1)   52.9903 m3
               (bin{n}_bathroom_*)                                   (+bathroom)
 
 The "primary" and "adjusted" concentration series are built by
@@ -26,15 +26,20 @@ build_corrected_inside_data respectively, and merged into two parallel
 particle_data DataFrames by src.particle_data_loader.load_and_merge_quantaq_data
 (inside_builder parameter) before this module is called.
 
+E(t)1, E(t)2, and E(t)3 each fit their own penetration factor p and aerosol
+loss rate beta (src.particle_calculations.fit_p_beta, report Section
+3.4.5.2), so p differs between variants. bin{n}_p_mean carries the E(t)1
+(lambda_outside) p, the value the report uses for all further emission
+calculations; bin{n}_adjusted_p_mean carries the E(t)3 p.
+
 E(t)3 is computed only for pre-cutover (single-monitor) events -- before
 src.particle_room_correction.ROOM_CUTOVER (2026-06-03) -- since
 C_adjusted_room(t) is a correction for single-monitor position bias that
 doesn't apply once the fleet is in place. Post-cutover bins are NaN with
 skip_reason noting the restriction.
 
-E(t)4 does not refit beta_other: calculate_other_process_rate has no volume
-term (confirmed in src/particle_calculations.py), so E(t)4 reuses E(t)1's
-already-fitted p, beta_other, and peak_time, and only reruns
+E(t)4 does not refit p or beta: the fit has no volume term, so E(t)4 reuses
+E(t)1's p, beta_other, and peak_time, and only reruns
 calculate_emission_rate/calculate_ct_prediction with the larger volume.
 
 Key Functions:
@@ -51,10 +56,14 @@ Update log:
     2026-09-22  Split out of scripts/particle_decay_analysis.py's
         analyze_event_all_bins (outside/entry only) and extended with the
         adjusted (E3) and bathroom (E4) variants.
+    2026-12-09  p and beta now come from the joint fit fit_p_beta, once per
+        variant, instead of a shared 6 h window p and a per-step beta.
+        Added the pre-shower steady-state ratio. Peak time no longer depends
+        on p. Corrected the E(t)4 volume in this docstring to 52.9903 m3.
 """
 
 from datetime import timedelta
-from typing import Dict
+from typing import Dict, Tuple
 
 import numpy as np
 import pandas as pd
@@ -65,9 +74,9 @@ from src.particle_calculations import (
     PARTICLE_BINS,
     calculate_ct_prediction,
     calculate_emission_rate,
-    calculate_other_process_rate,
-    calculate_penetration_factor,
+    calculate_steady_state_ratio,
     find_peak_time,
+    fit_p_beta,
 )
 from src.particle_room_correction import ROOM_CUTOVER
 
@@ -81,16 +90,28 @@ from src.particle_room_correction import ROOM_CUTOVER
 # different concentration series, not a different lambda).
 _LAMBDA_SOURCES = ("outside", "entry")
 
+# Fit outputs copied from fit_p_beta into bin{n}_{variant}_{key}.
+_FIT_KEY_MAP = {
+    "p": "p",
+    "p_raw": "p_raw",
+    "p_se": "p_se",
+    "p_at_bound": "p_at_bound",
+    "beta": "beta_other",
+    "beta_raw": "beta_other_raw",
+    "beta_se": "beta_other_se",
+    "beta_at_bound": "beta_at_bound",
+    "beta_r_squared": "beta_other_r_squared",
+    "fit_rss": "fit_rss",
+    "c_steady_state": "c_steady_state",
+}
+_SS_KEYS = ("ss_ratio", "ss_measured", "ss_predicted")
+
 # Per-source/variant result keys reset to NaN/empty placeholders whenever a
-# bin can't be analyzed for that variant (missing lambda, invalid beta, etc.).
+# bin can't be analyzed for that variant (missing lambda, invalid fit, etc.).
 # Listed once here so every early-exit branch below fills the same set.
 _SOURCE_SCALAR_NAN_KEYS = (
-    "beta_other",
-    "beta_other_raw_mean",
-    "beta_other_std",
-    "beta_other_r_squared",
-    "beta_step",
-    "c_steady_state",
+    *_FIT_KEY_MAP.values(),
+    *_SS_KEYS,
     "E_mean",
     "E_std",
     "E_total",
@@ -110,6 +131,18 @@ _SOURCE_LIST_KEYS = (
     "E_times",
     "E_per_step",
 )
+# Keys filled after a successful fit; reset when the fit is rejected.
+_POST_FIT_NAN_KEYS = (
+    *_SS_KEYS,
+    "E_mean",
+    "E_std",
+    "E_total",
+    "E_r_squared",
+    "peak_measured",
+    "peak_predicted",
+    "deposition_end_measured",
+    "deposition_end_predicted",
+)
 
 
 def _fill_source_nan(results: Dict, bin_num: int, source: str, skip_reason: str) -> None:
@@ -124,10 +157,9 @@ def _fill_source_nan(results: Dict, bin_num: int, source: str, skip_reason: str)
 
 def _fill_adjusted_nan(results: Dict, bin_num: int, reason: str) -> None:
     """Fill NaN placeholders for the adjusted (E3) variant, including its own
-    independent p/peak_time fields (unlike bathroom, adjusted uses a
-    different concentration series so it can't share the primary p/peak_time)."""
+    p and peak_time summary fields (adjusted uses a different concentration
+    series, so it can't share the primary p/peak_time)."""
     results[f"bin{bin_num}_adjusted_p_mean"] = np.nan
-    results[f"bin{bin_num}_adjusted_p_std"] = np.nan
     results[f"bin{bin_num}_adjusted_peak_time"] = None
     _fill_source_nan(results, bin_num, "adjusted", reason)
 
@@ -177,65 +209,26 @@ def _store_peak_deposition_comparison(
     )
 
 
-def _compute_variant(
+def _emission_and_ct(
     results: Dict,
     particle_data: pd.DataFrame,
     event: Dict,
     bin_num: int,
     prefix: str,
-    p_mean: float,
+    p: float,
     peak_time,
     lambda_val: float,
-    beta_window_start,
-    beta_window_end,
+    beta_val: float,
     volume_m3: float,
-) -> float:
-    """
-    Fit beta, emission rate, and Ct prediction for one independent bin/variant
-    combination (its own concentration series, lambda, p, and peak_time), and
-    store every result key under `prefix`. Shared by the outside, entry, and
-    adjusted variants. The bathroom variant does not call this -- it reuses
-    the outside variant's beta_val rather than refitting (see
-    _compute_bathroom_variant).
-
-    Returns
-    -------
-    float
-        The fitted beta (np.nan if the bin was skipped for this variant).
-    """
-    beta_result = calculate_other_process_rate(
-        particle_data, beta_window_start, beta_window_end, bin_num, p_mean, lambda_val
-    )
-
-    results[f"{prefix}_beta_other"] = beta_result.get("beta", np.nan)
-    results[f"{prefix}_beta_other_raw_mean"] = beta_result.get("beta_raw_mean", np.nan)
-    results[f"{prefix}_beta_other_std"] = beta_result.get("beta_std", np.nan)
-    results[f"{prefix}_beta_other_r_squared"] = beta_result.get("beta_r_squared", np.nan)
-    results[f"{prefix}_beta_step"] = beta_result.get("beta_step", np.nan)
-    results[f"{prefix}_c_steady_state"] = beta_result.get("c_steady_state", np.nan)
-
-    if np.isnan(beta_result.get("beta", np.nan)):
-        results[f"{prefix}_E_mean"] = np.nan
-        results[f"{prefix}_E_std"] = np.nan
-        results[f"{prefix}_E_total"] = np.nan
-        results[f"{prefix}_E_r_squared"] = np.nan
-        results[f"{prefix}_skip_reason"] = beta_result.get("skip_reason", "Unknown")
-        results[f"{prefix}_peak_measured"] = np.nan
-        results[f"{prefix}_peak_predicted"] = np.nan
-        results[f"{prefix}_deposition_end_measured"] = np.nan
-        results[f"{prefix}_deposition_end_predicted"] = np.nan
-        for key in _SOURCE_LIST_KEYS:
-            results[f"{prefix}_{key}"] = []
-        return np.nan
-
-    beta_val = beta_result["beta"]
-
+) -> None:
+    """Emission rate and Ct prediction for one bin/variant with known p and
+    beta; stores every E/Ct/peak result key under `prefix`."""
     E_result = calculate_emission_rate(
         particle_data,
         event["shower_on"],
         peak_time,
         bin_num,
-        p_mean,
+        p,
         lambda_val,
         beta_val,
         volume_m3=volume_m3,
@@ -255,7 +248,7 @@ def _compute_variant(
         event["shower_off"],
         event["deposition_end"],
         bin_num,
-        p_mean,
+        p,
         lambda_val,
         beta_val,
         effective_E,
@@ -274,7 +267,56 @@ def _compute_variant(
         results, particle_data, event, bin_num, prefix, peak_time, ct_result
     )
 
-    return beta_val
+
+def _compute_variant(
+    results: Dict,
+    particle_data: pd.DataFrame,
+    event: Dict,
+    bin_num: int,
+    prefix: str,
+    peak_time,
+    lambda_val: float,
+    fit_window_start,
+    fit_window_end,
+    volume_m3: float,
+) -> Tuple[float, float]:
+    """
+    Fit p and beta, then the emission rate and Ct prediction, for one
+    independent bin/variant combination (its own concentration series,
+    lambda, and peak_time), and store every result key under `prefix`.
+    Shared by the outside, entry, and adjusted variants. The bathroom
+    variant does not call this -- it reuses the outside variant's p and beta
+    (see _compute_bathroom_variant).
+
+    Returns
+    -------
+    tuple of float
+        The accepted (p, beta); both np.nan if the fit was rejected.
+    """
+    fit = fit_p_beta(particle_data, fit_window_start, fit_window_end, bin_num, lambda_val)
+    for fit_key, result_key in _FIT_KEY_MAP.items():
+        results[f"{prefix}_{result_key}"] = fit[fit_key]
+
+    p_val, beta_val = fit["p"], fit["beta"]
+    if np.isnan(beta_val):
+        for key in _POST_FIT_NAN_KEYS:
+            results[f"{prefix}_{key}"] = np.nan
+        for key in _SOURCE_LIST_KEYS:
+            results[f"{prefix}_{key}"] = []
+        results[f"{prefix}_skip_reason"] = fit.get("skip_reason", "Unknown")
+        return np.nan, np.nan
+
+    ss = calculate_steady_state_ratio(
+        particle_data, event["shower_on"], bin_num, p_val, lambda_val, beta_val
+    )
+    for key in _SS_KEYS:
+        results[f"{prefix}_{key}"] = ss[key]
+
+    _emission_and_ct(
+        results, particle_data, event, bin_num, prefix, p_val, peak_time,
+        lambda_val, beta_val, volume_m3,
+    )
+    return p_val, beta_val
 
 
 def _compute_bathroom_variant(
@@ -282,21 +324,21 @@ def _compute_bathroom_variant(
     particle_data: pd.DataFrame,
     event: Dict,
     bin_num: int,
-    p_mean: float,
     peak_time,
     lambda_outside: float,
-    beta_outside_val: float,
+    p_outside: float,
+    beta_outside: float,
 ) -> None:
     """
     Compute E(t)4 (bathroom-included volume) for one bin, reusing the outside
-    variant's already-fitted p, beta_other, and peak_time -- beta_other has no
-    volume term (src/particle_calculations.calculate_other_process_rate), so
-    refitting it would just reproduce the outside value.
+    variant's already-fitted p, beta_other, and peak_time -- the fit has no
+    volume term (src/particle_calculations.fit_p_beta), so refitting would
+    reproduce the outside values.
     """
     prefix = f"bin{bin_num}_bathroom"
     outside_prefix = f"bin{bin_num}_outside"
 
-    if np.isnan(beta_outside_val):
+    if np.isnan(beta_outside):
         _fill_source_nan(
             results,
             bin_num,
@@ -305,55 +347,12 @@ def _compute_bathroom_variant(
         )
         return
 
-    results[f"{prefix}_beta_other"] = results[f"{outside_prefix}_beta_other"]
-    results[f"{prefix}_beta_other_raw_mean"] = results[f"{outside_prefix}_beta_other_raw_mean"]
-    results[f"{prefix}_beta_other_std"] = results[f"{outside_prefix}_beta_other_std"]
-    results[f"{prefix}_beta_other_r_squared"] = results[f"{outside_prefix}_beta_other_r_squared"]
-    results[f"{prefix}_beta_step"] = results[f"{outside_prefix}_beta_step"]
-    results[f"{prefix}_c_steady_state"] = results[f"{outside_prefix}_c_steady_state"]
+    for key in (*_FIT_KEY_MAP.values(), *_SS_KEYS):
+        results[f"{prefix}_{key}"] = results[f"{outside_prefix}_{key}"]
 
-    E_result = calculate_emission_rate(
-        particle_data,
-        event["shower_on"],
-        peak_time,
-        bin_num,
-        p_mean,
-        lambda_outside,
-        beta_outside_val,
-        volume_m3=BEDROOM_BATHROOM_VOLUME_M3,
-    )
-    results[f"{prefix}_E_mean"] = E_result.get("E_mean", np.nan)
-    results[f"{prefix}_E_std"] = E_result.get("E_std", np.nan)
-    results[f"{prefix}_E_total"] = E_result.get("E_total", np.nan)
-    results[f"{prefix}_skip_reason"] = E_result.get("skip_reason", None)
-    results[f"{prefix}_E_times"] = E_result.get("E_times", [])
-    results[f"{prefix}_E_per_step"] = E_result.get("E_per_step", [])
-
-    E_mean_val = E_result.get("E_mean", np.nan)
-    effective_E = E_mean_val if not np.isnan(E_mean_val) else 0.0
-    ct_result = calculate_ct_prediction(
-        particle_data,
-        event["shower_on"],
-        event["shower_off"],
-        event["deposition_end"],
-        bin_num,
-        p_mean,
-        lambda_outside,
-        beta_outside_val,
-        effective_E,
-        peak_time,
-        volume_m3=BEDROOM_BATHROOM_VOLUME_M3,
-    )
-    results[f"{prefix}_ct_datetimes"] = ct_result.get("datetimes", [])
-    results[f"{prefix}_ct_predicted"] = ct_result.get("predicted_ct", [])
-    results[f"{prefix}_emission_datetimes"] = ct_result.get("emission_datetimes", [])
-    results[f"{prefix}_emission_predicted"] = ct_result.get("emission_predicted", [])
-    results[f"{prefix}_decay_datetimes"] = ct_result.get("decay_datetimes", [])
-    results[f"{prefix}_decay_predicted"] = ct_result.get("decay_predicted", [])
-    results[f"{prefix}_E_r_squared"] = ct_result.get("E_r_squared", np.nan)
-
-    _store_peak_deposition_comparison(
-        results, particle_data, event, bin_num, prefix, peak_time, ct_result
+    _emission_and_ct(
+        results, particle_data, event, bin_num, prefix, p_outside, peak_time,
+        lambda_outside, beta_outside, BEDROOM_BATHROOM_VOLUME_M3,
     )
 
 
@@ -375,23 +374,25 @@ def analyze_event_all_bins(
     table).
 
     For each bin:
-        1. Primary series: penetration factor (p) and peak time, shared by
-           the outside, entry, and bathroom variants.
-        2. Outside and entry variants (E1, E2): independent beta/E/Ct fits on
-           the primary series, bounded by lambda_outside and lambda_entry.
+        1. Primary series: peak time, shared by the outside, entry, and
+           bathroom variants.
+        2. Outside and entry variants (E1, E2): independent p/beta/E/Ct fits
+           on the primary series, using lambda_outside and lambda_entry.
         3. Bathroom variant (E4): reuses the outside variant's p, beta, and
            peak_time; refits only E and Ct with the larger volume.
-        4. Adjusted variant (E3): independent beta/E/Ct fit on the adjusted
+        4. Adjusted variant (E3): independent p/beta/E/Ct fit on the adjusted
            (ratio-corrected) concentration series, using lambda_outside; only
            for events before ROOM_CUTOVER (single-monitor events).
 
     Per-bin result keys:
-        bin{n}_p_mean, bin{n}_p_std, bin{n}_peak_time  (primary series,
-            shared by outside/entry/bathroom)
-        bin{n}_adjusted_p_mean, ..._p_std, ..._peak_time  (adjusted series,
+        bin{n}_p_mean (outside-variant p), bin{n}_peak_time  (primary series)
+        bin{n}_adjusted_p_mean, bin{n}_adjusted_peak_time  (adjusted series,
             E3 only)
-        bin{n}_{variant}_beta_other, ..._beta_other_raw_mean, ..._beta_other_std,
-            ..._beta_other_r_squared, ..._beta_step, ..._c_steady_state
+        bin{n}_{variant}_p, ..._p_raw, ..._p_se, ..._p_at_bound
+        bin{n}_{variant}_beta_other, ..._beta_other_raw, ..._beta_other_se,
+            ..._beta_at_bound, ..._beta_other_r_squared, ..._fit_rss,
+            ..._c_steady_state
+        bin{n}_{variant}_ss_ratio, ..._ss_measured, ..._ss_predicted
         bin{n}_{variant}_E_mean, ..._E_std, ..._E_total, ..._E_r_squared
         bin{n}_{variant}_emission_datetimes, ..._emission_predicted  (shower->peak)
         bin{n}_{variant}_decay_datetimes, ..._decay_predicted  (peak->deposition_end)
@@ -434,65 +435,50 @@ def analyze_event_all_bins(
         "flow_rate": event.get("flow_rate"),
     }
 
-    time_of_day = event.get("time_of_day", "")
     lambda_values = {"outside": lambda_outside, "entry": lambda_entry}
-    beta_window_start = event["shower_off"] + timedelta(hours=1)
-    beta_window_end = event["deposition_end"]
+    fit_window_start = event["shower_off"] + timedelta(hours=1)
+    fit_window_end = event["deposition_end"]
 
     shower_on = event["shower_on"]
     pre_cutover = pd.notna(shower_on) and shower_on < ROOM_CUTOVER
 
     for bin_num in PARTICLE_BINS.keys():
-        # ---- Primary series: p and peak_time, shared by outside/entry/bathroom ----
-        p_result = calculate_penetration_factor(particle_data, shower_on, time_of_day, bin_num)
-        results[f"bin{bin_num}_p_mean"] = p_result.get("p_mean", np.nan)
-        results[f"bin{bin_num}_p_std"] = p_result.get("p_std", np.nan)
+        # ---- Primary series: peak_time, shared by outside/entry/bathroom ----
+        peak_result = find_peak_time(
+            particle_data, event["deposition_start"], event["deposition_end"], bin_num
+        )
+        peak_time = peak_result.get("peak_time")
+        results[f"bin{bin_num}_peak_time"] = peak_time
+        if peak_time is None:
+            peak_time = event["shower_off"]
 
-        p_mean = p_result.get("p_mean", np.nan)
-        if np.isnan(p_mean):
-            results[f"bin{bin_num}_peak_time"] = None
-            for source in ("outside", "entry", "bathroom"):
-                _fill_source_nan(results, bin_num, source, p_result.get("skip_reason", "Unknown"))
-        else:
-            peak_result = find_peak_time(
-                particle_data, event["deposition_start"], event["deposition_end"], bin_num
+        fitted = {}
+        for source in _LAMBDA_SOURCES:
+            lambda_val = lambda_values[source]
+            if lambda_val is None or np.isnan(lambda_val):
+                _fill_source_nan(results, bin_num, source, f"No lambda_{source} for this event")
+                fitted[source] = (np.nan, np.nan)
+                continue
+
+            fitted[source] = _compute_variant(
+                results,
+                particle_data,
+                event,
+                bin_num,
+                f"bin{bin_num}_{source}",
+                peak_time,
+                lambda_val,
+                fit_window_start,
+                fit_window_end,
+                BEDROOM_VOLUME_M3,
             )
-            peak_time = peak_result.get("peak_time")
-            results[f"bin{bin_num}_peak_time"] = peak_time
-            if peak_time is None:
-                peak_time = event["shower_off"]
 
-            beta_outside_val = np.nan
-            for source in _LAMBDA_SOURCES:
-                lambda_val = lambda_values[source]
-                prefix = f"bin{bin_num}_{source}"
-
-                if lambda_val is None or np.isnan(lambda_val):
-                    _fill_source_nan(
-                        results, bin_num, source, f"No lambda_{source} for this event"
-                    )
-                    continue
-
-                beta_val = _compute_variant(
-                    results,
-                    particle_data,
-                    event,
-                    bin_num,
-                    prefix,
-                    p_mean,
-                    peak_time,
-                    lambda_val,
-                    beta_window_start,
-                    beta_window_end,
-                    BEDROOM_VOLUME_M3,
-                )
-                if source == "outside":
-                    beta_outside_val = beta_val
-
-            _compute_bathroom_variant(
-                results, particle_data, event, bin_num, p_mean, peak_time,
-                lambda_outside, beta_outside_val,
-            )
+        p_outside, beta_outside = fitted["outside"]
+        results[f"bin{bin_num}_p_mean"] = p_outside
+        _compute_bathroom_variant(
+            results, particle_data, event, bin_num, peak_time,
+            lambda_outside, p_outside, beta_outside,
+        )
 
         # ---- Adjusted series (E3): independent fit, pre-cutover events only ----
         if not pre_cutover:
@@ -503,42 +489,29 @@ def analyze_event_all_bins(
         elif lambda_outside is None or np.isnan(lambda_outside):
             _fill_adjusted_nan(results, bin_num, "No lambda_outside for this event")
         else:
-            p_result_adj = calculate_penetration_factor(
-                particle_data_adjusted, shower_on, time_of_day, bin_num
+            peak_result_adj = find_peak_time(
+                particle_data_adjusted,
+                event["deposition_start"],
+                event["deposition_end"],
+                bin_num,
             )
-            p_mean_adj = p_result_adj.get("p_mean", np.nan)
-            results[f"bin{bin_num}_adjusted_p_mean"] = p_mean_adj
-            results[f"bin{bin_num}_adjusted_p_std"] = p_result_adj.get("p_std", np.nan)
+            peak_time_adj = peak_result_adj.get("peak_time")
+            results[f"bin{bin_num}_adjusted_peak_time"] = peak_time_adj
+            if peak_time_adj is None:
+                peak_time_adj = event["shower_off"]
 
-            if np.isnan(p_mean_adj):
-                results[f"bin{bin_num}_adjusted_peak_time"] = None
-                _fill_source_nan(
-                    results, bin_num, "adjusted", p_result_adj.get("skip_reason", "Unknown")
-                )
-            else:
-                peak_result_adj = find_peak_time(
-                    particle_data_adjusted,
-                    event["deposition_start"],
-                    event["deposition_end"],
-                    bin_num,
-                )
-                peak_time_adj = peak_result_adj.get("peak_time")
-                results[f"bin{bin_num}_adjusted_peak_time"] = peak_time_adj
-                if peak_time_adj is None:
-                    peak_time_adj = event["shower_off"]
-
-                _compute_variant(
-                    results,
-                    particle_data_adjusted,
-                    event,
-                    bin_num,
-                    f"bin{bin_num}_adjusted",
-                    p_mean_adj,
-                    peak_time_adj,
-                    lambda_outside,
-                    beta_window_start,
-                    beta_window_end,
-                    BEDROOM_VOLUME_M3,
-                )
+            p_adj, _ = _compute_variant(
+                results,
+                particle_data_adjusted,
+                event,
+                bin_num,
+                f"bin{bin_num}_adjusted",
+                peak_time_adj,
+                lambda_outside,
+                fit_window_start,
+                fit_window_end,
+                BEDROOM_VOLUME_M3,
+            )
+            results[f"bin{bin_num}_adjusted_p_mean"] = p_adj
 
     return results

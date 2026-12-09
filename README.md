@@ -34,8 +34,7 @@ The analysis procedures in this repository involve multiple stages of data proce
 - Temporal alignment uncertainty between CO₂ injection timing and decay window selection
 
 **Particle Analysis Uncertainty:**
-- Penetration factor (p) uncertainty from temporal variability in indoor/outdoor concentration ratios during before/after windows
-- Other process rate (β) uncertainty from numerical differentiation of concentration data, mitigated by 5th–95th percentile trimming and R²-based selection criteria
+- Penetration factor (p) and aerosol loss rate (β) uncertainty from the joint least-squares fit over a 1 h decay window: over that window p mainly sets the asymptote p·λ·C_out/(λ + β), which the decay may not approach, so p can end on its bound of 1. Standard errors and at-bound flags are reported per fit, and the pre-shower steady-state ratio checks the fitted pair against 5 h of quiet-period data
 - Emission rate (E) uncertainty from propagation of errors in the mass balance equation and concentration time derivatives
 - Forward Euler simulation uncertainty from accumulation of integration errors over the 2-hour prediction window
 - Size-bin dependent uncertainties due to varying signal-to-noise ratios across the 0.35–10.0 µm range
@@ -576,25 +575,21 @@ Two series are built, both sharing the same fleet-period replacement:
   `W49` (n = 2 events) — the only three buckets the fleet comparison has a
   ratio curve for. Outside any event's window, the adjusted series is left raw.
 
-  The penetration factor (step 1) always uses the raw MOD-PM-00195/outside
-  reading for the primary series, both before and after 2026-06-03, since its
-  before/after windows fall outside the range the fleet ratio curves cover; E3
-  computes its own independent penetration factor on the adjusted series.
-  `particle_emission_variant_figures.py` (workflow step 7) plots β and E per
+  E3 fits its own penetration factor and loss rate (step 2) on the adjusted
+  series. `particle_emission_variant_figures.py` (workflow step 7) plots β and E per
   bin, per comparison pair, with a vertical line at 2026-06-03 marking this
   cutover.
 
-1. **Penetration factor (p):** Ratio of indoor to outdoor concentration averaged over before/after windows relative to the shower event; zeros excluded; capped at 1.
-   - *QA:* Minimum 10 valid points per window (`MIN_POINTS_PENETRATION`); windows where this is not met are skipped.
-   - Night event windows: before = 9 pm (day before) → 2 am; after = 9 am → 2 pm
-   - Day event windows: before = 9 am → 2 pm; after = 9 pm → 2 am (next day)
-2. **Air change rate (λ):** λ_outside and λ_entry loaded from CO2 decay analysis results (h⁻¹); steps 3–6 repeat once per variant (E4 reuses E1's β; see the variant table above).
-3. **Other process rate (β, numerical):** Step-by-step solution during the 2-hour (`DEPOSITION_WINDOW_HOURS`) post-shower decay window; beta solved at each time step from the discrete mass balance:
+1. **Air change rate (λ):** λ_outside and λ_entry loaded from CO2 decay analysis results (h⁻¹); steps 2–6 repeat once per variant (E4 reuses E1's p and β; see the variant table above).
+2. **Penetration factor and aerosol loss rate (p, β; report Section 3.4.5.2):** fitted together over 1 h to 2 h after shower off (E = 0). Each pair of consecutive valid steps gives one residual of the discrete mass balance (report Eq. 10):
    ```
-   β = 1/dt - λ - C_{t+1}/(C_t·dt) + p·λ·(C_out,t / C_t)
+   r_t = p·λ·C_out,t + C_t·(1/dt − λ − β) − C_{t+1}/dt
    ```
-   All estimates ≤ `MAX_OTHER_PROCESS_RATE` (15 h⁻¹) are collected (no lower bound, to avoid upward bias). A **5th–95th percentile trim** removes extreme outliers symmetrically. Beta is then selected via an **R²-based four-step procedure** (threshold R² = 0.80): (a) use unclamped trimmed mean — if R² ≥ 0.80 keep it; (b) clamp to ≥ 0 — if R² ≥ 0.80 keep it; (c) set β = 0 — if R² ≥ 0.80 keep it; (d) if β = 0 also fails → β = NaN (bin invalid, no Ct prediction plotted).
-   - *QA:* Minimum 10 valid points in the decay window and after peak (`MIN_POINTS_OTHER_PROCESS`); `MAX_OTHER_PROCESS_RATE` = 15 h⁻¹ upper cap (above this, values are noise spikes for sub-3 µm particles).
+   The residual is linear in p and β, so `scipy.optimize.lsq_linear` (BVLS) finds the exact bounded minimum of Σ r_t² with 0 ≤ p ≤ 1 and −β_lit ≤ β ≤ 10·β_lit. β_lit (`BETA_LIT_H`) is the Lai and Nazaroff (2000) deposition rate for Bedroom #1 at each bin's geometric-mean diameter and u* = 1 cm/s (`src/deposition_model.py`; table from `scripts/calc_beta_starting_values.py`). The negative lower bound admits net growth of smaller particles into the bin.
+   - *Acceptance:* a forward-Euler decay with the fitted p and β must reproduce the measured concentration with R² ≥ 0.75 (`DECAY_R2_THRESHOLD`); otherwise p = β = NaN (bin invalid, no Ct prediction plotted). The fit values before this check are kept as `p_raw` and `beta_other_raw`.
+   - *Pre-shower check:* `ss_ratio = (C_avg / C_out,avg) / (p·λ / (λ + β))` over 6 h to 1 h before shower on, with the post-shower λ. Reported only.
+   - *QA:* Minimum 10 valid steps in the fit window (`MIN_POINTS_OTHER_PROCESS`).
+3. **Peak time:** Global argmax of indoor concentration from shower off to 2 h after; bounds the emission window.
 4. **Emission rate (E):** Mass balance rearranged and solved numerically at each time step during the shower-on-to-peak window; mean and std reported from positive values.
    - *QA:* Minimum 3 valid consecutive steps (`MIN_POINTS_EMISSION`); E_total clips negative per-step contributions to 0 before trapezoid integration.
 5. **Predicted concentration (Ct):** Single continuous forward Euler simulation from shower ON to 2 hours after shower OFF. E = E_mean before peak_time, E = 0 after. Returned as two connected segments forming one continuous predicted Ct curve on figures. Decay phase starts from the *predicted* peak (end of emission simulation), not the measured peak.
@@ -605,14 +600,17 @@ Two series are built, both sharing the same fleet-period replacement:
 
 Sheets/columns marked "doubled" carry the E1/E2 variants, `bin{n}_outside_...`
 and `bin{n}_entry_...`; `all_results` additionally carries the E3
-(`bin{n}_adjusted_...`, including its own independent
-`bin{n}_adjusted_p_mean`/`p_std`/`peak_time`) and E4 (`bin{n}_bathroom_...`)
-variants. The Excel workbook retains every event regardless of flow rate.
+(`bin{n}_adjusted_...`, including its own `bin{n}_adjusted_p_mean`/`peak_time`)
+and E4 (`bin{n}_bathroom_...`) variants. `bin{n}_p_mean` repeats the E1
+(outside) fitted p for the downstream figures. The Excel workbook retains
+every event regardless of flow rate.
 
 - `output/particle_analysis_summary.xlsx` - Multi-sheet Excel workbook:
   - `all_results` — Full results table (all metrics, all four variants, per event and bin)
-  - `p_penetration` — Penetration factors per event and bin (includes test_name); primary series (E1/E2/E4 share this)
-  - `beta_deposition` — Other process rates per event and bin (includes test_name); doubled
+  - `p_penetration` — Fitted p, standard error, and at-bound flag per event and bin (includes test_name); doubled
+  - `beta_deposition` — Aerosol loss rates per event and bin: accepted β, pre-check fit value, standard error, at-bound flag (includes test_name); doubled
+  - `steady_state_ratio` — Pre-shower steady-state ratio with its measured and predicted sides (includes test_name); doubled
+  - `table6` — Per-bin summary for the report's Table 6: β_lit and bounds, mean and SD of fitted β and p, mean ss_ratio, valid-event and at-bound counts per source
   - `beta_r_squared` — R² of forward Euler decay fit per event and bin (includes test_name); doubled
   - `E_emission` — Emission rates per event and bin (includes test_name); doubled
   - `E_total_particles` — Total emitted particle counts (E_total) per bin (includes test_name); doubled
