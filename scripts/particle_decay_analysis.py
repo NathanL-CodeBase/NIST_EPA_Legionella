@@ -141,7 +141,8 @@ Output Files:
         * steady_state_ratio: Pre-shower steady-state check per event and bin,
           doubled per source
         * table6: Per-bin summary for the report's Table 6 (beta_lit, mean and
-          SD of fitted beta and p, mean ss_ratio, valid-event and at-bound counts)
+          SD of fitted beta and p, ss_ratio mean/SD and median/IQR,
+          valid-event and at-bound counts, p at 0 and at 1)
         * beta_r_squared: R² of forward Euler decay simulation (includes test_name);
           doubled per source like beta_deposition
         * E_emission: Emission rates per event and bin (includes test_name); doubled per source
@@ -220,6 +221,8 @@ Update log:
         per-step trimmed-mean beta are removed. Added the steady_state_ratio
         and table6 sheets; p_penetration and beta_deposition sheets now carry
         per-source fit columns.
+    2026-12-09  table6: added ss_ratio median and IQR beside mean and SD,
+        and separate counts of p at 0 and at 1.
 """
 
 import sys
@@ -633,12 +636,17 @@ def _print_overall_summary(results_df: pd.DataFrame, results: list) -> None:
             print(f"  Valid events ({variant}): {len(valid_E)}/{len(results)}")
 
 
+_P_BOUND_TOL = 1e-6  # p within this of 0 or 1 counts as on the bound
+
+
 def _build_table6(results_df: pd.DataFrame) -> pd.DataFrame:
     """Per-bin summary of the p / beta fit for the report's Table 6.
 
     Statistics are over events whose fit was accepted (beta not NaN) for that
     bin and source. At-bound counts show how often the bounds, rather than
-    the data, set the value.
+    the data, set the value; p is counted at 0 and at 1 separately. The
+    pre-shower ratio is reported as mean and SD and as median and
+    interquartile range, because fits with p near 0 give very large ratios.
 
     Parameters
     ----------
@@ -675,8 +683,16 @@ def _build_table6(results_df: pd.DataFrame) -> pd.DataFrame:
             row[f"{source}_p_mean (-)"] = p.mean()
             row[f"{source}_p_sd (-)"] = p.std()
             row[f"{source}_n_p_at_bound"] = int(valid[f"{prefix}_p_at_bound"].astype(bool).sum())
+            # p piles up on both bounds, so count each end separately
+            row[f"{source}_n_p_at_0"] = int((p <= _P_BOUND_TOL).sum())
+            row[f"{source}_n_p_at_1"] = int((p >= 1.0 - _P_BOUND_TOL).sum())
+            # A fit with p near 0 sends the predicted side toward zero and the
+            # ratio toward infinity, so the median and IQR sit beside the mean
             row[f"{source}_ss_ratio_mean (-)"] = ss.mean()
             row[f"{source}_ss_ratio_sd (-)"] = ss.std()
+            row[f"{source}_ss_ratio_median (-)"] = ss.median()
+            row[f"{source}_ss_ratio_q25 (-)"] = ss.quantile(0.25)
+            row[f"{source}_ss_ratio_q75 (-)"] = ss.quantile(0.75)
         rows.append(row)
     return pd.DataFrame(rows)
 

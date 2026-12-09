@@ -610,7 +610,7 @@ every event regardless of flow rate.
   - `p_penetration` — Fitted p, standard error, and at-bound flag per event and bin (includes test_name); doubled
   - `beta_deposition` — Aerosol loss rates per event and bin: accepted β, pre-check fit value, standard error, at-bound flag (includes test_name); doubled
   - `steady_state_ratio` — Pre-shower steady-state ratio with its measured and predicted sides (includes test_name); doubled
-  - `table6` — Per-bin summary for the report's Table 6: β_lit and bounds, mean and SD of fitted β and p, mean ss_ratio, valid-event and at-bound counts per source
+  - `table6` — Per-bin summary for the report's Table 6: β_lit and bounds, mean and SD of fitted β and p, ss_ratio mean and SD plus median and IQR (fits with p near 0 give very large ratios), valid-event and at-bound counts, and counts of p at 0 and at 1, per source
   - `beta_r_squared` — R² of forward Euler decay fit per event and bin (includes test_name); doubled
   - `E_emission` — Emission rates per event and bin (includes test_name); doubled
   - `E_total_particles` — Total emitted particle counts (E_total) per bin (includes test_name); doubled
