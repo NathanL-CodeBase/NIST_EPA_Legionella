@@ -10,6 +10,8 @@ Author: Nathan Lima
 Created: 2026-12-09
 Update log:
     2026-12-09  Created.
+    2026-12-10  Added tests for the separate check window and for the
+        two-step fit (fit_beta_then_p).
 """
 
 from datetime import datetime, timedelta
@@ -22,6 +24,7 @@ from src.particle_calculations import (
     BETA_LIT_H,
     TIME_STEP_MINUTES,
     calculate_steady_state_ratio,
+    fit_beta_then_p,
     fit_p_beta,
 )
 
@@ -149,6 +152,67 @@ def test_check_window_rejects_mismatched_decay():
     assert fit["beta_raw"] == pytest.approx(0.1, rel=1e-6)
     assert np.isnan(fit["beta"])
     assert fit["beta_r_squared"] < 0.75
+
+
+def _two_step_data(p, beta, beta_decay=None):
+    """Pre-shower series with known p and beta, then a decay with no outdoor
+    particles so the p = 1 assumption in step 1 does not bias beta."""
+    df, pre, decay = _pre_and_decay(p=p, beta_pre=beta, beta_decay=beta)
+    if beta_decay is None:
+        beta_decay = beta
+    n = len(decay)
+    c = np.empty(n)
+    c[0] = 50.0
+    for i in range(n - 1):
+        c[i + 1] = c[i] - DT_H * (LAMBDA + beta_decay) * c[i]
+    decay = decay.assign(opc_bin2_inside=c, opc_bin2_outside=0.0)
+    return pd.concat([pre, decay], ignore_index=True), pre, decay
+
+
+def _two_step(df, pre, decay):
+    return fit_beta_then_p(
+        df,
+        decay["datetime"].iloc[0], decay["datetime"].iloc[-1],
+        pre["datetime"].iloc[0], pre["datetime"].iloc[-1],
+        BIN, LAMBDA,
+    )
+
+
+def test_two_step_recovers_beta_then_p():
+    df, pre, decay = _two_step_data(p=0.8, beta=0.1)
+    fit = _two_step(df, pre, decay)
+    assert fit["beta"] == pytest.approx(0.1, rel=1e-6)
+    assert fit["p"] == pytest.approx(0.8, rel=1e-6)
+    assert fit["n_points"] == 60 and fit["p_n_points"] == 360
+    assert fit["beta_r_squared"] > 0.99
+    assert not fit["p_at_bound"] and not fit["beta_at_bound"]
+
+
+def test_two_step_p_stops_at_one():
+    df, pre, decay = _two_step_data(p=1.0, beta=0.1)
+    df.loc[df.index < len(pre), "opc_bin2_inside"] *= 1.5  # indoor above any p <= 1
+    pre = df.iloc[: len(pre)]
+    fit = _two_step(df, pre, decay)
+    assert fit["p"] == pytest.approx(1.0)
+    assert fit["p_at_bound"]
+
+
+def test_two_step_rejected_beta_skips_p():
+    df, pre, decay = _two_step_data(p=0.8, beta=0.1)
+    rng = np.random.default_rng(SEED)
+    df.loc[df.index >= len(pre), "opc_bin2_inside"] = rng.uniform(0, 50, len(decay))
+    fit = _two_step(df, pre, decay)
+    assert np.isnan(fit["beta"]) and np.isnan(fit["p"]) and np.isnan(fit["p_raw"])
+    assert "Decay R²" in fit["skip_reason"]
+
+
+def test_two_step_missing_pre_shower_marks_invalid():
+    df, pre, decay = _two_step_data(p=0.8, beta=0.1)
+    df.loc[df.index < len(pre), "opc_bin2_inside"] = np.nan
+    fit = _two_step(df, pre, decay)
+    assert fit["beta_raw"] == pytest.approx(0.1, rel=1e-6)
+    assert np.isnan(fit["p"]) and np.isnan(fit["beta"])
+    assert "pre-shower" in fit["skip_reason"]
 
 
 def test_steady_state_ratio_is_one_at_steady_state():

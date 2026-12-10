@@ -27,8 +27,9 @@ particle_data DataFrames by src.particle_data_loader.load_and_merge_quantaq_data
 (inside_builder parameter) before this module is called.
 
 E(t)1, E(t)2, and E(t)3 each fit their own penetration factor p and aerosol
-loss rate beta (src.particle_calculations.fit_p_beta, report Section
-3.4.5.2), so p differs between variants. bin{n}_p_mean carries the E(t)1
+loss rate beta (report Section 3.4.5.2; by default
+src.particle_calculations.fit_beta_then_p, see _make_fitter for the other
+modes), so p differs between variants. bin{n}_p_mean carries the E(t)1
 (lambda_outside) p, the value the report uses for all further emission
 calculations; bin{n}_adjusted_p_mean carries the E(t)3 p.
 
@@ -64,10 +65,14 @@ Update log:
         (default) fits p and beta on the 6 h before shower on; "decay" keeps
         the 1 h to 2 h fit. Both check with the decay R² over 1 h to 2 h.
         The mode is stored in results["fit_window_mode"].
+    2026-12-10  Added the "two_step" mode (default): beta from the decay with
+        p = 1, then p from the pre-shower period with beta held
+        (fit_beta_then_p). The fit is passed to _compute_variant as a
+        callable from _make_fitter. Added the p_n_points result key.
 """
 
 from datetime import timedelta
-from typing import Dict, Tuple
+from typing import Callable, Dict, Tuple
 
 import numpy as np
 import pandas as pd
@@ -83,6 +88,7 @@ from src.particle_calculations import (
     calculate_emission_rate,
     calculate_steady_state_ratio,
     find_peak_time,
+    fit_beta_then_p,
     fit_p_beta,
 )
 from src.particle_room_correction import ROOM_CUTOVER
@@ -103,6 +109,7 @@ _FIT_KEY_MAP = {
     "p_raw": "p_raw",
     "p_se": "p_se",
     "p_at_bound": "p_at_bound",
+    "p_n_points": "p_n_points",
     "beta": "beta_other",
     "beta_raw": "beta_other_raw",
     "beta_se": "beta_other_se",
@@ -275,6 +282,34 @@ def _emission_and_ct(
     )
 
 
+def _make_fitter(event: Dict, fit_window_mode: str) -> Callable[[pd.DataFrame, int, float], Dict]:
+    """Bind one event's fit windows to the fit function for fit_window_mode.
+
+    Windows: decay = 1 h after shower off to deposition_end (shower off +
+    2 h); pre-shower = shower_on - PRE_SHOWER_FIT_HOURS to shower_on.
+
+        "two_step":   fit_beta_then_p (beta on decay with p = 1, p on pre-shower)
+        "pre_shower": fit_p_beta on pre-shower, R² check on decay
+        "decay":      fit_p_beta on decay, R² check on decay
+    """
+    if fit_window_mode not in FIT_WINDOW_MODES:
+        raise ValueError(
+            f"fit_window_mode must be one of {FIT_WINDOW_MODES}, got {fit_window_mode!r}"
+        )
+    decay = (event["shower_off"] + timedelta(hours=1), event["deposition_end"])
+    pre = (event["shower_on"] - timedelta(hours=PRE_SHOWER_FIT_HOURS), event["shower_on"])
+
+    if fit_window_mode == "two_step":
+        return lambda data, bin_num, lam: fit_beta_then_p(
+            data, decay[0], decay[1], pre[0], pre[1], bin_num, lam
+        )
+    fit_window = pre if fit_window_mode == "pre_shower" else decay
+    return lambda data, bin_num, lam: fit_p_beta(
+        data, fit_window[0], fit_window[1], bin_num, lam,
+        check_start=decay[0], check_end=decay[1],
+    )
+
+
 def _compute_variant(
     results: Dict,
     particle_data: pd.DataFrame,
@@ -283,8 +318,7 @@ def _compute_variant(
     prefix: str,
     peak_time,
     lambda_val: float,
-    fit_window: Tuple,
-    check_window: Tuple,
+    fitter: Callable[[pd.DataFrame, int, float], Dict],
     volume_m3: float,
 ) -> Tuple[float, float]:
     """
@@ -295,25 +329,20 @@ def _compute_variant(
     variant does not call this -- it reuses the outside variant's p and beta
     (see _compute_bathroom_variant).
 
+    fitter(particle_data, bin_num, lambda_val) returns the fit dict; it
+    carries the event's windows for the chosen fit mode (see _make_fitter).
+
     Returns
     -------
     tuple of float
         The accepted (p, beta); both np.nan if the fit was rejected.
     """
-    fit = fit_p_beta(
-        particle_data,
-        fit_window[0],
-        fit_window[1],
-        bin_num,
-        lambda_val,
-        check_start=check_window[0],
-        check_end=check_window[1],
-    )
+    fit = fitter(particle_data, bin_num, lambda_val)
     for fit_key, result_key in _FIT_KEY_MAP.items():
         results[f"{prefix}_{result_key}"] = fit[fit_key]
 
     p_val, beta_val = fit["p"], fit["beta"]
-    if np.isnan(beta_val):
+    if np.isnan(beta_val) or np.isnan(p_val):
         for key in _POST_FIT_NAN_KEYS:
             results[f"{prefix}_{key}"] = np.nan
         for key in _SOURCE_LIST_KEYS:
@@ -389,8 +418,7 @@ def analyze_event_all_bins(
     emission-rate variants (E1-E4; see module docstring for the parameter
     table).
 
-    p and beta are fitted on the window set by fit_window_mode ("pre_shower":
-    shower_on - 6 h to shower_on; "decay": 1 h to 2 h after shower off) and
+    p and beta are fitted as set by fit_window_mode (see _make_fitter) and
     always checked with the decay R² over 1 h to 2 h after shower off.
 
     For each bin:
@@ -429,7 +457,8 @@ def analyze_event_all_bins(
         event (Dict): Event timing information
         lambda_outside (float): Air change rate from the outside CO2 source (h-1)
         lambda_entry (float): Air change rate from the entry-zone CO2 source (h-1)
-        fit_window_mode (str): "pre_shower" or "decay" (FIT_WINDOW_MODES)
+        fit_window_mode (str): "two_step", "pre_shower", or "decay"
+            (FIT_WINDOW_MODES)
 
     Returns:
         Dict: Results for all bins, all four variants
@@ -456,18 +485,9 @@ def analyze_event_all_bins(
         "flow_rate": event.get("flow_rate"),
     }
 
-    if fit_window_mode not in FIT_WINDOW_MODES:
-        raise ValueError(
-            f"fit_window_mode must be one of {FIT_WINDOW_MODES}, got {fit_window_mode!r}"
-        )
-
     lambda_values = {"outside": lambda_outside, "entry": lambda_entry}
     shower_on = event["shower_on"]
-    check_window = (event["shower_off"] + timedelta(hours=1), event["deposition_end"])
-    if fit_window_mode == "pre_shower":
-        fit_window = (shower_on - timedelta(hours=PRE_SHOWER_FIT_HOURS), shower_on)
-    else:
-        fit_window = check_window
+    fitter = _make_fitter(event, fit_window_mode)
     results["fit_window_mode"] = fit_window_mode
 
     pre_cutover = pd.notna(shower_on) and shower_on < ROOM_CUTOVER
@@ -498,8 +518,7 @@ def analyze_event_all_bins(
                 f"bin{bin_num}_{source}",
                 peak_time,
                 lambda_val,
-                fit_window,
-                check_window,
+                fitter,
                 BEDROOM_VOLUME_M3,
             )
 
@@ -538,8 +557,7 @@ def analyze_event_all_bins(
                 f"bin{bin_num}_adjusted",
                 peak_time_adj,
                 lambda_outside,
-                fit_window,
-                check_window,
+                fitter,
                 BEDROOM_VOLUME_M3,
             )
             results[f"bin{bin_num}_adjusted_p_mean"] = p_adj

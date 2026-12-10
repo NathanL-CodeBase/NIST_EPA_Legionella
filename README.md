@@ -297,7 +297,7 @@ Each step's output is logged to `output/logs/<script_name>.log`. Or run steps in
 
 6. **Particle Analysis**: Calculate penetration, deposition, and emission rates (requires step 4 results)
    ```bash
-   python scripts/particle_decay_analysis.py [--output-dir DIR] [--no-plot] [--no-sig-figs] [--fit-window {pre_shower,decay}] [--start-date YYYY-MM-DD | --all-events]
+   python scripts/particle_decay_analysis.py [--output-dir DIR] [--no-plot] [--no-sig-figs] [--fit-window {two_step,pre_shower,decay}] [--start-date YYYY-MM-DD | --all-events]
    ```
    | Flag | Description |
    |------|-------------|
@@ -525,7 +525,7 @@ python scripts/particle_decay_analysis.py --no-plot
 # Write to a custom directory without significant figure rounding
 python scripts/particle_decay_analysis.py --output-dir /path/to/output --no-sig-figs
 
-# Fit p and beta on the 1-2 h decay instead of the 6 h before the shower
+# Fit p and beta together on the 1-2 h decay instead of the default two-step fit
 python scripts/particle_decay_analysis.py --fit-window decay
 
 # Analyze every event instead of those from 2026-06-03 on
@@ -589,13 +589,18 @@ Two series are built, both sharing the same fleet-period replacement:
   cutover.
 
 1. **Air change rate (λ):** λ_outside and λ_entry loaded from CO2 decay analysis results (h⁻¹); steps 2–6 repeat once per variant (E4 reuses E1's p and β; see the variant table above).
-2. **Penetration factor and aerosol loss rate (p, β; report Section 3.4.5.2):** fitted together on a window with no shower source (E = 0). By default (`--fit-window pre_shower`) the fit window is the 6 h before shower on, where outdoor particles are the only source; `--fit-window decay` uses 1 h to 2 h after shower off instead. Each pair of consecutive valid steps gives one residual of the discrete mass balance (report Eq. 10):
+2. **Penetration factor and aerosol loss rate (p, β; report Section 3.4.5.2):** fitted on windows with no shower source (E = 0). Each pair of consecutive valid steps gives one residual of the discrete mass balance (report Eq. 10):
    ```
    r_t = p·λ·C_out,t + C_t·(1/dt − λ − β) − C_{t+1}/dt
    ```
-   The residual is linear in p and β, so `scipy.optimize.lsq_linear` (BVLS) finds the exact bounded minimum of Σ r_t² with 0 ≤ p ≤ 1 and −β_lit ≤ β ≤ 10·β_lit. β_lit (`BETA_LIT_H`) is the Lai and Nazaroff (2000) deposition rate for Bedroom #1 at each bin's geometric-mean diameter and u* = 1 cm/s (`src/deposition_model.py`; table from `scripts/calc_beta_starting_values.py`). The negative lower bound admits net growth of smaller particles into the bin.
-   - *Acceptance:* a forward-Euler decay with the fitted p and β must reproduce the measured concentration over 1 h to 2 h after shower off with R² ≥ 0.75 (`DECAY_R2_THRESHOLD`), whichever window was fitted; otherwise p = β = NaN (bin invalid, no Ct prediction plotted). The fit values before this check are kept as `p_raw` and `beta_other_raw`.
-   - *Pre-shower check:* `ss_ratio = (C_avg / C_out,avg) / (p·λ / (λ + β))` over 6 h to 1 h before shower on, with the post-shower λ. Reported only. In `pre_shower` mode this window lies inside the fit window, so it is not an independent check.
+   The residual is linear in p and β, so `scipy.optimize.lsq_linear` (BVLS) finds the exact bounded minimum of Σ r_t² with 0 ≤ p ≤ 1 and −β_lit ≤ β ≤ 10·β_lit. Three modes (`--fit-window`):
+   - `two_step` (default, `fit_beta_then_p`): hold p = 1 and fit β on 1 h to 2 h after shower off; then hold that β and fit p on the 6 h before shower on. The fitted β and p feed the emission rate. If too few pre-shower steps exist for p, the bin is marked invalid.
+   - `pre_shower`: fit p and β together on the 6 h before shower on.
+   - `decay`: fit p and β together on 1 h to 2 h after shower off.
+
+   β_lit (`BETA_LIT_H`) is the Lai and Nazaroff (2000) deposition rate for Bedroom #1 at each bin's geometric-mean diameter and u* = 1 cm/s (`src/deposition_model.py`; table from `scripts/calc_beta_starting_values.py`). The negative lower bound admits net growth of smaller particles into the bin.
+   - *Acceptance:* a forward-Euler decay with the fitted p and β must reproduce the measured concentration over 1 h to 2 h after shower off with R² ≥ 0.75 (`DECAY_R2_THRESHOLD`) in every mode (in `two_step` the check uses p = 1 and the fitted β, before p is fitted); otherwise p = β = NaN (bin invalid, no Ct prediction plotted). The fit values before this check are kept as `p_raw` and `beta_other_raw`.
+   - *Pre-shower check:* `ss_ratio = (C_avg / C_out,avg) / (p·λ / (λ + β))` over 6 h to 1 h before shower on, with the post-shower λ. Reported only. In the `two_step` and `pre_shower` modes this window lies inside the window where p is fitted, so it is not an independent check.
    - *QA:* Minimum 10 valid steps in the fit window (`MIN_POINTS_OTHER_PROCESS`).
 3. **Peak time:** Global argmax of indoor concentration from shower off to 2 h after; bounds the emission window.
 4. **Emission rate (E):** Mass balance rearranged and solved numerically at each time step during the shower-on-to-peak window; mean and std reported from positive values.

@@ -12,10 +12,13 @@ particle size bins without any I/O or event management logic.
 Key Functions:
     - find_peak_time: Locate the indoor concentration peak within the 0-2 h
       post-shower-off window; lambda-independent, shared by every source
-    - fit_p_beta: Fit the penetration factor p and aerosol loss rate beta
-      together by bounded linear least squares on the Eq. 10 residuals over
-      the fixed 1-2 h post-shower-off window; accepted if the forward-Euler
-      decay R² >= 0.75. Called once per lambda source (outside, entry).
+    - fit_beta_then_p: Default two-step fit. beta from the 1-2 h decay with
+      p fixed at 1, accepted if the forward-Euler decay R² >= 0.75; then p
+      from the 6 h before shower on with that beta held. Called once per
+      lambda source (outside, entry).
+    - fit_p_beta: Fit p and beta together by bounded linear least squares on
+      the Eq. 10 residuals over one window, with an optional separate R²
+      check window ("decay" and "pre_shower" modes)
     - calculate_steady_state_ratio: Pre-shower check of the fitted p and
       beta (6 h to 1 h before shower on); reported only
     - calculate_emission_rate: Estimate E (#/min) from the shower-on-to-peak
@@ -48,15 +51,19 @@ Methodology:
             r_t = p*lambda*C_out,t + C_t*(1/dt - lambda - beta) - C_{t+1}/dt
         p and beta minimize sum(r_t^2) within the bounds above (BVLS). The
         fit is accepted if a forward-Euler decay with the fitted values gives
-        R² >= 0.75 over 1 h to 2 h after shower off. Two fit windows are
+        R² >= 0.75 over 1 h to 2 h after shower off. Three modes are
         available (FIT_WINDOW_MODES):
-            "pre_shower" (default): shower_on - 6 h to shower_on, where
-                outdoor particles are the only source
-            "decay": 1 h to 2 h after shower off (fit and check on the
-                same data)
+            "two_step" (default): p fixed at 1, beta fitted on 1 h to 2 h
+                after shower off and checked there; then beta held and p
+                fitted on shower_on - 6 h to shower_on
+            "pre_shower": p and beta fitted together on shower_on - 6 h to
+                shower_on, where outdoor particles are the only source
+            "decay": p and beta fitted together on 1 h to 2 h after shower
+                off (fit and check on the same data)
         The pre-shower ratio (C_avg / C_out,avg) / (p*lambda / (lambda +
-        beta)) is reported as a check; in "pre_shower" mode it overlaps the
-        fit window, so it is no longer independent.
+        beta)) is reported as a check; in the "two_step" and "pre_shower"
+        modes it overlaps the window where p is fitted, so it is no longer
+        independent.
 
     Step 3 - Peak time:
         Global argmax of indoor concentration from shower off to 2 h after.
@@ -112,10 +119,15 @@ Update log:
         decay (FIT_WINDOW_MODES, DEFAULT_FIT_WINDOW = "pre_shower",
         PRE_SHOWER_FIT_HOURS). The 2026-12-09 decay-window fit stays
         available as "decay".
+    2026-12-10  Added fit_beta_then_p and the "two_step" mode, now the
+        default: beta from the decay with p = 1, then p from the pre-shower
+        period with beta held (Dustin's review of the pre-shower trial).
+        Shared window and Eq. 10 setup moved into _window_arrays and
+        _eq10_system; fit results now include p_n_points.
 """
 
 from datetime import datetime, timedelta
-from typing import Dict, Optional
+from typing import Dict, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -178,14 +190,19 @@ BETA_UPPER_FACTOR = 10.0
 DECAY_R2_THRESHOLD = 0.75
 # Pre-shower steady-state check window, in hours before shower_on.
 STEADY_STATE_WINDOW_HOURS = (6.0, 1.0)
-# Which window the p / beta fit uses (Dustin, 2026-12-10):
-#   "pre_shower": fit on shower_on - PRE_SHOWER_FIT_HOURS to shower_on, where
-#       outdoor particles are the only source, then run the decay R² check on
-#       1 h to 2 h after shower off.
-#   "decay": fit and check on 1 h to 2 h after shower off (2026-12-09 method).
-FIT_WINDOW_MODES = ("pre_shower", "decay")
-DEFAULT_FIT_WINDOW = "pre_shower"
+# How p and beta are fitted. Every mode is checked with the decay R² over 1 h
+# to 2 h after shower off.
+#   "two_step" (Dustin, 2026-12-10, default): fix p = 1 and fit beta on 1 h to
+#       2 h after shower off; then hold that beta and fit p on shower_on -
+#       PRE_SHOWER_FIT_HOURS to shower_on.
+#   "pre_shower" (2026-12-10 trial): fit p and beta together on the pre-shower
+#       window.
+#   "decay" (2026-12-09): fit p and beta together on 1 h to 2 h after shower off.
+FIT_WINDOW_MODES = ("two_step", "pre_shower", "decay")
+DEFAULT_FIT_WINDOW = "two_step"
 PRE_SHOWER_FIT_HOURS = 6.0
+# p is held at this value while beta is fitted in the "two_step" mode.
+TWO_STEP_FIXED_P = 1.0
 
 # Minimum data point requirements
 # MIN_POINTS_OTHER_PROCESS: the 1-hr fit window contains ~60 points; 10 ensures
@@ -313,6 +330,59 @@ def _decay_r_squared(
     return 1.0 - ss_res / ss_tot if ss_tot > 0 else np.nan
 
 
+def _window_arrays(
+    particle_data: pd.DataFrame, start: datetime, end: datetime, bin_num: int
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Indoor and outdoor concentrations (#/cm³) for one bin over [start, end]."""
+    bin_info = PARTICLE_BINS[bin_num]
+    mask = (particle_data["datetime"] >= start) & (particle_data["datetime"] <= end)
+    window_data = particle_data[mask]
+    c_inside = np.asarray(window_data[f"{bin_info['column']}_inside"].values, dtype=np.float64)
+    c_outside = np.asarray(window_data[f"{bin_info['column']}_outside"].values, dtype=np.float64)
+    return c_inside, c_outside
+
+
+def _eq10_system(
+    c_inside: np.ndarray, c_outside: np.ndarray, lambda_ach: float
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Linear form of the report Eq. 10 residual, r = A @ [p, beta] - b.
+
+    Rows are consecutive steps where C_t, C_{t+1}, and C_out,t are all finite:
+        A = [lambda*C_out,t, -C_t],  b = C_{t+1}/dt - C_t*(1/dt - lambda)
+
+    Returns
+    -------
+    tuple of np.ndarray
+        A with shape (n, 2) and b with shape (n,).
+    """
+    dt_h = TIME_STEP_MINUTES / 60.0
+    c_t, c_next, c_out_t = c_inside[:-1], c_inside[1:], c_outside[:-1]
+    valid = np.isfinite(c_t) & np.isfinite(c_next) & np.isfinite(c_out_t)
+    c_t, c_next, c_out_t = c_t[valid], c_next[valid], c_out_t[valid]
+    A = np.column_stack([lambda_ach * c_out_t, -c_t])
+    b = c_next / dt_h - c_t * (1.0 / dt_h - lambda_ach)
+    return A, b
+
+
+def _fit_one_parameter(
+    a: np.ndarray, target: np.ndarray, lower: float, upper: float
+) -> Tuple[float, float, float, bool]:
+    """Bounded least squares for one parameter x minimizing sum((a*x - target)^2).
+
+    Returns
+    -------
+    tuple
+        (x, standard error, residual sum of squares, at_bound).
+    """
+    fit = lsq_linear(a[:, None], target, bounds=([lower], [upper]), method="bvls")
+    x = float(fit.x[0])
+    rss = float(np.sum((a * x - target) ** 2))
+    n = len(a)
+    denom = float(np.sum(a**2))
+    se = float(np.sqrt(rss / (n - 1) / denom)) if n > 1 and denom > 0 else np.nan
+    return x, se, rss, bool(fit.active_mask[0] != 0)
+
+
 def fit_p_beta(
     particle_data: pd.DataFrame,
     window_start: datetime,
@@ -388,35 +458,22 @@ def fit_p_beta(
         "beta_r_squared": np.nan,
         "beta_lit": beta_lit,
         "n_points": 0,
+        "p_n_points": 0,
         "c_steady_state": np.nan,
     }
 
-    bin_info = PARTICLE_BINS[bin_num]
-    col_inside = f"{bin_info['column']}_inside"
-    col_outside = f"{bin_info['column']}_outside"
-
-    mask = (particle_data["datetime"] >= window_start) & (particle_data["datetime"] <= window_end)
-    window_data = particle_data[mask]
-    c_inside = np.asarray(window_data[col_inside].values, dtype=np.float64)
-    c_outside = np.asarray(window_data[col_outside].values, dtype=np.float64)
-
     dt_h = TIME_STEP_MINUTES / 60.0
-    c_t = c_inside[:-1]
-    c_next = c_inside[1:]
-    c_out_t = c_outside[:-1]
-    valid = np.isfinite(c_t) & np.isfinite(c_next) & np.isfinite(c_out_t)
-    n = int(np.sum(valid))
+    c_inside, c_outside = _window_arrays(particle_data, window_start, window_end, bin_num)
+    A, b = _eq10_system(c_inside, c_outside, lambda_ach)
+    n = len(b)
     result["n_points"] = n
+    result["p_n_points"] = n
 
     if n < MIN_POINTS_OTHER_PROCESS:
         result["skip_reason"] = (
             f"Insufficient valid steps: {n} (minimum {MIN_POINTS_OTHER_PROCESS} required)"
         )
         return result
-
-    c_t, c_next, c_out_t = c_t[valid], c_next[valid], c_out_t[valid]
-    A = np.column_stack([lambda_ach * c_out_t, -c_t])
-    b = c_next / dt_h - c_t * (1.0 / dt_h - lambda_ach)
 
     lower = [P_BOUNDS[0], BETA_LOWER_FACTOR * beta_lit]
     upper = [P_BOUNDS[1], BETA_UPPER_FACTOR * beta_lit]
@@ -436,12 +493,7 @@ def fit_p_beta(
         result["beta_se"] = float(np.sqrt(max(cov[1, 1], 0.0)))
 
     if check_start is not None and check_end is not None:
-        check_mask = (particle_data["datetime"] >= check_start) & (
-            particle_data["datetime"] <= check_end
-        )
-        check_data = particle_data[check_mask]
-        c_inside = np.asarray(check_data[col_inside].values, dtype=np.float64)
-        c_outside = np.asarray(check_data[col_outside].values, dtype=np.float64)
+        c_inside, c_outside = _window_arrays(particle_data, check_start, check_end, bin_num)
 
     r2 = _decay_r_squared(c_inside, c_outside, p_fit, lambda_ach, beta_fit, dt_h)
     result["beta_r_squared"] = r2
@@ -459,6 +511,125 @@ def fit_p_beta(
     if total_loss > 0:
         result["c_steady_state"] = float(
             p_fit * lambda_ach * np.nanmean(c_outside) / total_loss
+        )
+    return result
+
+
+def fit_beta_then_p(
+    particle_data: pd.DataFrame,
+    decay_start: datetime,
+    decay_end: datetime,
+    pre_start: datetime,
+    pre_end: datetime,
+    bin_num: int,
+    lambda_ach: float,
+    beta_lit: Optional[float] = None,
+) -> Dict:
+    """
+    Two-step fit: beta from the decay with p fixed, then p from the pre-shower
+    period with beta fixed (Dustin, 2026-12-10).
+
+    Both steps minimize the sum of squared report Eq. 10 residuals
+    (_eq10_system), each over one parameter:
+
+        1. Decay window (1 h to 2 h after shower off): p = TWO_STEP_FIXED_P
+           (1.0); fit beta within [-beta_lit, 10*beta_lit].
+        2. The fit is accepted if the forward-Euler decay with p = 1 and the
+           fitted beta gives R² >= DECAY_R2_THRESHOLD over the decay window.
+           Otherwise p and beta are NaN and step 3 is skipped.
+        3. Pre-shower window (shower_on - 6 h to shower_on): hold beta; fit
+           p within [0, 1]. Too few valid steps leaves p = NaN, which marks
+           the bin invalid.
+
+    The returned p and beta feed the emission rate and Ct prediction.
+
+    Parameters:
+        particle_data (pd.DataFrame): DataFrame with particle concentrations
+        decay_start, decay_end (datetime): beta fit and R² check window
+        pre_start, pre_end (datetime): p fit window
+        bin_num (int): Particle bin number (0-11)
+        lambda_ach (float): Air change rate (h⁻¹) for one CO2 source
+        beta_lit (float, optional): Literature loss rate (h⁻¹) that sets the
+            beta bounds; defaults to BETA_LIT_H[bin_num]
+
+    Returns:
+        Dict with the fit_p_beta keys: p, beta (NaN if invalid), p_raw,
+        beta_raw, p_se, beta_se, p_at_bound, beta_at_bound, fit_rss (beta
+        step), beta_r_squared, beta_lit, n_points (decay steps), p_n_points
+        (pre-shower steps), c_steady_state; plus skip_reason when invalid
+    """
+    if beta_lit is None:
+        beta_lit = BETA_LIT_H[bin_num]
+
+    result = {
+        "p": np.nan,
+        "beta": np.nan,
+        "p_raw": np.nan,
+        "beta_raw": np.nan,
+        "p_se": np.nan,
+        "beta_se": np.nan,
+        "p_at_bound": False,
+        "beta_at_bound": False,
+        "fit_rss": np.nan,
+        "beta_r_squared": np.nan,
+        "beta_lit": beta_lit,
+        "n_points": 0,
+        "p_n_points": 0,
+        "c_steady_state": np.nan,
+    }
+    dt_h = TIME_STEP_MINUTES / 60.0
+    p_fixed = TWO_STEP_FIXED_P
+
+    # Step 1: beta from the decay with p fixed
+    c_in_decay, c_out_decay = _window_arrays(particle_data, decay_start, decay_end, bin_num)
+    A, b = _eq10_system(c_in_decay, c_out_decay, lambda_ach)
+    n = len(b)
+    result["n_points"] = n
+    if n < MIN_POINTS_OTHER_PROCESS:
+        result["skip_reason"] = (
+            f"Insufficient valid decay steps: {n} (minimum {MIN_POINTS_OTHER_PROCESS} required)"
+        )
+        return result
+
+    beta_fit, beta_se, rss, beta_at_bound = _fit_one_parameter(
+        A[:, 1], b - p_fixed * A[:, 0],
+        BETA_LOWER_FACTOR * beta_lit, BETA_UPPER_FACTOR * beta_lit,
+    )
+    result.update(
+        beta_raw=beta_fit, beta_se=beta_se, fit_rss=rss, beta_at_bound=beta_at_bound
+    )
+
+    # Step 2: accept or reject on the decay
+    r2 = _decay_r_squared(c_in_decay, c_out_decay, p_fixed, lambda_ach, beta_fit, dt_h)
+    result["beta_r_squared"] = r2
+    if np.isnan(r2) or r2 < DECAY_R2_THRESHOLD:
+        result["skip_reason"] = (
+            f"Decay R² {r2:.2f} below {DECAY_R2_THRESHOLD} (p fixed at {p_fixed:g}, "
+            f"beta = {beta_fit:.3g} h⁻¹)"
+        )
+        return result
+
+    # Step 3: p from the pre-shower period with beta fixed
+    c_in_pre, c_out_pre = _window_arrays(particle_data, pre_start, pre_end, bin_num)
+    A_pre, b_pre = _eq10_system(c_in_pre, c_out_pre, lambda_ach)
+    n_pre = len(b_pre)
+    result["p_n_points"] = n_pre
+    if n_pre < MIN_POINTS_OTHER_PROCESS:
+        result["skip_reason"] = (
+            f"Insufficient valid pre-shower steps for p: {n_pre} "
+            f"(minimum {MIN_POINTS_OTHER_PROCESS} required)"
+        )
+        return result
+
+    p_fit, p_se, _, p_at_bound = _fit_one_parameter(
+        A_pre[:, 0], b_pre - beta_fit * A_pre[:, 1], P_BOUNDS[0], P_BOUNDS[1]
+    )
+    result.update(p_raw=p_fit, p_se=p_se, p_at_bound=p_at_bound, p=p_fit, beta=beta_fit)
+
+    total_loss = lambda_ach + beta_fit
+    if total_loss > 0:
+        result["c_steady_state"] = float(
+            p_fit * lambda_ach * np.nanmean(c_out_decay) / total_loss
         )
     return result
 
