@@ -82,14 +82,17 @@ Methodology:
 
     2. Fit penetration factor (p) and aerosol loss rate (beta_other) together
        (report Section 3.4.5.2; src.particle_calculations.fit_p_beta):
-       - Window: 1 h to 2 h after shower off (E = 0)
+       - Fit window (--fit-window): "pre_shower" (default), shower_on - 6 h
+         to shower_on, or "decay", 1 h to 2 h after shower off (E = 0 in
+         both)
        - Each pair of consecutive valid steps gives one Eq. 10 residual:
            r_t = p*lambda*C_out,t + C_t*(1/dt - lambda - beta) - C_{t+1}/dt
        - Minimize sum(r_t^2) by bounded linear least squares with
          0 <= p <= 1 and -beta_lit <= beta <= 10*beta_lit, where beta_lit is
          the Lai and Nazaroff (2000) deposition rate for the bin (BETA_LIT_H)
        - Accept if the forward-Euler decay with the fitted p and beta gives
-         R² >= 0.75; otherwise p = beta = NaN (bin invalid, no Ct prediction)
+         R² >= 0.75 over 1 h to 2 h after shower off; otherwise
+         p = beta = NaN (bin invalid, no Ct prediction)
        - Pre-shower check (6 h to 1 h before shower on):
            ss_ratio = (C_avg / C_out,avg) / (p*lambda / (lambda + beta))
          reported only
@@ -223,6 +226,11 @@ Update log:
         per-source fit columns.
     2026-12-09  table6: added ss_ratio median and IQR beside mean and SD,
         and separate counts of p at 0 and at 1.
+    2026-12-10  Events limited to shower_on >= ANALYSIS_START_DATE
+        (2026-06-03) by default (--start-date, --all-events). p and beta
+        fitted on the 6 h before shower on by default (--fit-window
+        pre_shower) and checked on the 1 h to 2 h decay; --fit-window decay
+        restores the 2026-12-09 method. Added the run_info sheet.
 """
 
 import sys
@@ -262,10 +270,13 @@ from src.particle_calculations import (  # noqa: E402
     BETA_LOWER_FACTOR,
     BETA_UPPER_FACTOR,
     DECAY_R2_THRESHOLD,
+    DEFAULT_FIT_WINDOW,
     DEPOSITION_WINDOW_HOURS,
+    FIT_WINDOW_MODES,
     MIN_POINTS_EMISSION,
     MIN_POINTS_OTHER_PROCESS,
     PARTICLE_BINS,
+    PRE_SHOWER_FIT_HOURS,
     TIME_STEP_MINUTES,
 )
 from src.particle_data_loader import (  # noqa: E402
@@ -289,6 +300,14 @@ from src.particle_room_correction import build_corrected_inside_data  # noqa: E4
 OUTDOOR_PM_EVENTS: list = [75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85]
 
 # =============================================================================
+# User-Configurable: Event Date Range
+# =============================================================================
+# Only events with shower_on on or after this date are analyzed (Dustin,
+# 2026-12-10): from 2026-06-03 the multi-monitor fleet gives C_room(t). Pass
+# --all-events to analyze every event.
+ANALYSIS_START_DATE = "2026-06-03"
+
+# =============================================================================
 # Event Analysis Orchestration
 # =============================================================================
 
@@ -310,11 +329,19 @@ def run_particle_analysis(
     output_dir: Optional[Path] = None,
     generate_plots: bool = True,
     apply_sig_figs: bool = True,
+    start_date: Optional[str] = ANALYSIS_START_DATE,
+    fit_window_mode: str = DEFAULT_FIT_WINDOW,
 ) -> pd.DataFrame:
     """
     Run the complete particle decay and emission analysis.
 
     Parameters:
+        start_date (str or None): Inclusive start date YYYY-MM-DD; events with
+            shower_on before it are dropped before any data loads. None
+            analyzes every event.
+        fit_window_mode (str): Window for the p / beta fit, "pre_shower"
+            (shower_on - 6 h to shower_on) or "decay" (1 h to 2 h after
+            shower off). Both are checked on the 1 h to 2 h decay.
         output_dir (Path): Optional output directory (defaults to data_root/output)
         generate_plots (bool): If True, generate the per-event pm_decay figure for
             each event (summary/boxplot/comparison figures are generated separately
@@ -336,11 +363,17 @@ def run_particle_analysis(
     print(f"Bedroom+bathroom volume (E4): {BEDROOM_BATHROOM_VOLUME_M3} m^3")
     print(f"Time step: {TIME_STEP_MINUTES} minute(s)")
     print(f"Deposition window: {DEPOSITION_WINDOW_HOURS} hour(s) after shower")
+    fit_window_text = {
+        "pre_shower": f"{PRE_SHOWER_FIT_HOURS:g} h before shower on to shower on",
+        "decay": "1-2 h after shower off",
+    }[fit_window_mode]
+    print(f"Events from: {start_date or 'all dates'}")
     print(
-        "p and beta: joint bounded least squares (Eq. 10), 1-2 h after shower off; "
-        f"0 <= p <= 1, {BETA_LOWER_FACTOR:g}*beta_lit <= beta <= {BETA_UPPER_FACTOR:g}*beta_lit"
+        f"p and beta: joint bounded least squares (Eq. 10), fit window {fit_window_text} "
+        f"({fit_window_mode}); 0 <= p <= 1, "
+        f"{BETA_LOWER_FACTOR:g}*beta_lit <= beta <= {BETA_UPPER_FACTOR:g}*beta_lit"
     )
-    print(f"  Accepted if decay R^2 >= {DECAY_R2_THRESHOLD}")
+    print(f"  Accepted if decay R^2 (1-2 h after shower off) >= {DECAY_R2_THRESHOLD}")
     print("  beta_lit (h^-1, Lai and Nazaroff 2000): " + ", ".join(
         f"bin{b}={v:.3g}" for b, v in BETA_LIT_H.items()
     ))
@@ -385,6 +418,12 @@ def run_particle_analysis(
             output_dir,
             create_synthetic=False,
         )
+
+    if start_date:
+        cutoff = pd.Timestamp(start_date)
+        n_before = len(events)
+        events = [e for e in events if pd.notna(e["shower_on"]) and e["shower_on"] >= cutoff]
+        print(f"\nStart-date filter: kept {len(events)} of {n_before} events on or after {start_date}")
 
     # Load particle data: two parallel "inside" series (both merged with the
     # same "outside" data). particle_data is the primary series (raw C_bed1(t)
@@ -517,7 +556,12 @@ def run_particle_analysis(
         )
 
         result = analyze_event_all_bins(
-            particle_data, particle_data_adjusted, event, lambda_outside, lambda_entry
+            particle_data,
+            particle_data_adjusted,
+            event,
+            lambda_outside,
+            lambda_entry,
+            fit_window_mode=fit_window_mode,
         )
         results.append(result)
 
@@ -582,7 +626,18 @@ def run_particle_analysis(
     _print_overall_summary(results_df, results)
 
     # Save results
-    _save_results(results_df, output_dir)
+    run_info = {
+        "run_time": pd.Timestamp.now().strftime("%Y-%m-%d %H:%M"),
+        "start_date": start_date or "all dates",
+        "n_events_analyzed": len(results_df),
+        "fit_window_mode": fit_window_mode,
+        "fit_window": fit_window_text,
+        "check_window": "1-2 h after shower off",
+        "decay_r2_threshold": DECAY_R2_THRESHOLD,
+        "p_bounds": "0 to 1",
+        "beta_bounds": f"{BETA_LOWER_FACTOR:g}*beta_lit to {BETA_UPPER_FACTOR:g}*beta_lit",
+    }
+    _save_results(results_df, output_dir, run_info)
 
     print(
         "\nSummary/boxplot/comparison figures moved to "
@@ -697,8 +752,11 @@ def _build_table6(results_df: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def _save_results(results_df: pd.DataFrame, output_dir: Path) -> None:
+def _save_results(results_df: pd.DataFrame, output_dir: Path, run_info: dict) -> None:
     """Save analysis results to Excel workbook with one sheet per metric.
+
+    run_info (start date, fit window mode, bounds) is written to a run_info
+    sheet so workbooks from the two fit-window modes can be told apart.
 
     Every lambda-dependent metric is written twice per bin, once per source
     (bin{n}_outside_..., bin{n}_entry_...), bounding the result instead of
@@ -767,6 +825,9 @@ def _save_results(results_df: pd.DataFrame, output_dir: Path) -> None:
     with pd.ExcelWriter(output_file, engine="openpyxl") as writer:
         # Main results
         results_df_export.to_excel(writer, sheet_name="all_results", index=False)
+        pd.DataFrame(list(run_info.items()), columns=["setting", "value"]).to_excel(
+            writer, sheet_name="run_info", index=False
+        )
 
         # Shared ID columns present on every sheet
         id_cols = ["event_number", "test_name", "shower_on"]
@@ -902,6 +963,24 @@ def main():
         "(default: 3 sig figs for files, 2 sig figs for figures)",
     )
 
+    parser.add_argument(
+        "--fit-window",
+        choices=FIT_WINDOW_MODES,
+        default=DEFAULT_FIT_WINDOW,
+        help="Window for the p / beta fit: pre_shower (6 h before shower on, "
+        "default) or decay (1-2 h after shower off). Both are checked on the decay.",
+    )
+    parser.add_argument(
+        "--start-date",
+        default=ANALYSIS_START_DATE,
+        help=f"Inclusive start date YYYY-MM-DD for events (default {ANALYSIS_START_DATE})",
+    )
+    parser.add_argument(
+        "--all-events",
+        action="store_true",
+        help="Analyze every event, ignoring --start-date",
+    )
+
     args = parser.parse_args()
 
     output_dir = Path(args.output_dir) if args.output_dir else None
@@ -910,6 +989,8 @@ def main():
         output_dir=output_dir,
         generate_plots=not args.no_plot,
         apply_sig_figs=not args.no_sig_figs,
+        start_date=None if args.all_events else args.start_date,
+        fit_window_mode=args.fit_window,
     )
 
 

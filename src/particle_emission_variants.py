@@ -60,6 +60,10 @@ Update log:
         variant, instead of a shared 6 h window p and a per-step beta.
         Added the pre-shower steady-state ratio. Peak time no longer depends
         on p. Corrected the E(t)4 volume in this docstring to 52.9903 m3.
+    2026-12-10  analyze_event_all_bins takes fit_window_mode: "pre_shower"
+        (default) fits p and beta on the 6 h before shower on; "decay" keeps
+        the 1 h to 2 h fit. Both check with the decay R² over 1 h to 2 h.
+        The mode is stored in results["fit_window_mode"].
 """
 
 from datetime import timedelta
@@ -71,7 +75,10 @@ import pandas as pd
 from src.particle_calculations import (
     BEDROOM_BATHROOM_VOLUME_M3,
     BEDROOM_VOLUME_M3,
+    DEFAULT_FIT_WINDOW,
+    FIT_WINDOW_MODES,
     PARTICLE_BINS,
+    PRE_SHOWER_FIT_HOURS,
     calculate_ct_prediction,
     calculate_emission_rate,
     calculate_steady_state_ratio,
@@ -276,8 +283,8 @@ def _compute_variant(
     prefix: str,
     peak_time,
     lambda_val: float,
-    fit_window_start,
-    fit_window_end,
+    fit_window: Tuple,
+    check_window: Tuple,
     volume_m3: float,
 ) -> Tuple[float, float]:
     """
@@ -293,7 +300,15 @@ def _compute_variant(
     tuple of float
         The accepted (p, beta); both np.nan if the fit was rejected.
     """
-    fit = fit_p_beta(particle_data, fit_window_start, fit_window_end, bin_num, lambda_val)
+    fit = fit_p_beta(
+        particle_data,
+        fit_window[0],
+        fit_window[1],
+        bin_num,
+        lambda_val,
+        check_start=check_window[0],
+        check_end=check_window[1],
+    )
     for fit_key, result_key in _FIT_KEY_MAP.items():
         results[f"{prefix}_{result_key}"] = fit[fit_key]
 
@@ -367,11 +382,16 @@ def analyze_event_all_bins(
     event: Dict,
     lambda_outside: float,
     lambda_entry: float,
+    fit_window_mode: str = DEFAULT_FIT_WINDOW,
 ) -> Dict:
     """
     Analyze all particle bins for a single shower event, producing all four
     emission-rate variants (E1-E4; see module docstring for the parameter
     table).
+
+    p and beta are fitted on the window set by fit_window_mode ("pre_shower":
+    shower_on - 6 h to shower_on; "decay": 1 h to 2 h after shower off) and
+    always checked with the decay R² over 1 h to 2 h after shower off.
 
     For each bin:
         1. Primary series: peak time, shared by the outside, entry, and
@@ -409,6 +429,7 @@ def analyze_event_all_bins(
         event (Dict): Event timing information
         lambda_outside (float): Air change rate from the outside CO2 source (h-1)
         lambda_entry (float): Air change rate from the entry-zone CO2 source (h-1)
+        fit_window_mode (str): "pre_shower" or "decay" (FIT_WINDOW_MODES)
 
     Returns:
         Dict: Results for all bins, all four variants
@@ -435,11 +456,20 @@ def analyze_event_all_bins(
         "flow_rate": event.get("flow_rate"),
     }
 
-    lambda_values = {"outside": lambda_outside, "entry": lambda_entry}
-    fit_window_start = event["shower_off"] + timedelta(hours=1)
-    fit_window_end = event["deposition_end"]
+    if fit_window_mode not in FIT_WINDOW_MODES:
+        raise ValueError(
+            f"fit_window_mode must be one of {FIT_WINDOW_MODES}, got {fit_window_mode!r}"
+        )
 
+    lambda_values = {"outside": lambda_outside, "entry": lambda_entry}
     shower_on = event["shower_on"]
+    check_window = (event["shower_off"] + timedelta(hours=1), event["deposition_end"])
+    if fit_window_mode == "pre_shower":
+        fit_window = (shower_on - timedelta(hours=PRE_SHOWER_FIT_HOURS), shower_on)
+    else:
+        fit_window = check_window
+    results["fit_window_mode"] = fit_window_mode
+
     pre_cutover = pd.notna(shower_on) and shower_on < ROOM_CUTOVER
 
     for bin_num in PARTICLE_BINS.keys():
@@ -468,8 +498,8 @@ def analyze_event_all_bins(
                 f"bin{bin_num}_{source}",
                 peak_time,
                 lambda_val,
-                fit_window_start,
-                fit_window_end,
+                fit_window,
+                check_window,
                 BEDROOM_VOLUME_M3,
             )
 
@@ -508,8 +538,8 @@ def analyze_event_all_bins(
                 f"bin{bin_num}_adjusted",
                 peak_time_adj,
                 lambda_outside,
-                fit_window_start,
-                fit_window_end,
+                fit_window,
+                check_window,
                 BEDROOM_VOLUME_M3,
             )
             results[f"bin{bin_num}_adjusted_p_mean"] = p_adj

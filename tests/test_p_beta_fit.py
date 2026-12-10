@@ -103,6 +103,54 @@ def test_too_few_points_returns_nan():
     assert "Insufficient" in fit["skip_reason"]
 
 
+def _pre_and_decay(p, beta_pre, beta_decay):
+    """6 h pre-shower series (outdoor-driven, Eq. 8) followed 2 h later by a
+    1 h decay; the two segments may use different beta."""
+    n_pre = 361
+    t = np.arange(n_pre)
+    c_out_pre = 10.0 + 4.0 * np.sin(2 * np.pi * t / 90.0)
+    c_pre = np.empty(n_pre)
+    c_pre[0] = p * LAMBDA * c_out_pre[0] / (LAMBDA + beta_pre)
+    for i in range(n_pre - 1):
+        c_pre[i + 1] = c_pre[i] + DT_H * (
+            p * LAMBDA * c_out_pre[i] - (LAMBDA + beta_pre) * c_pre[i]
+        )
+    pre = pd.DataFrame(
+        {
+            "datetime": [T0 + timedelta(minutes=int(i)) for i in t],
+            "opc_bin2_inside": c_pre,
+            "opc_bin2_outside": c_out_pre,
+        }
+    )
+    decay = _synthetic_decay(p=p, beta=beta_decay)
+    decay["datetime"] = decay["datetime"] + timedelta(hours=8)
+    return pd.concat([pre, decay], ignore_index=True), pre, decay
+
+
+def test_fit_on_pre_shower_checked_on_decay():
+    df, pre, decay = _pre_and_decay(p=0.8, beta_pre=0.1, beta_decay=0.1)
+    fit = fit_p_beta(
+        df, pre["datetime"].iloc[0], pre["datetime"].iloc[-1], BIN, LAMBDA,
+        check_start=decay["datetime"].iloc[0], check_end=decay["datetime"].iloc[-1],
+    )
+    assert fit["p"] == pytest.approx(0.8, rel=1e-6)
+    assert fit["beta"] == pytest.approx(0.1, rel=1e-6)
+    assert fit["n_points"] == 360
+    assert fit["beta_r_squared"] > 0.99
+
+
+def test_check_window_rejects_mismatched_decay():
+    # Pre-shower beta 0.1 h^-1 but the decay runs at 3 h^-1: the check fails
+    df, pre, decay = _pre_and_decay(p=0.8, beta_pre=0.1, beta_decay=3.0)
+    fit = fit_p_beta(
+        df, pre["datetime"].iloc[0], pre["datetime"].iloc[-1], BIN, LAMBDA,
+        check_start=decay["datetime"].iloc[0], check_end=decay["datetime"].iloc[-1],
+    )
+    assert fit["beta_raw"] == pytest.approx(0.1, rel=1e-6)
+    assert np.isnan(fit["beta"])
+    assert fit["beta_r_squared"] < 0.75
+
+
 def test_steady_state_ratio_is_one_at_steady_state():
     p, beta = 0.8, 0.1
     shower_on = T0 + timedelta(hours=7)

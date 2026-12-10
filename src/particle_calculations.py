@@ -43,13 +43,20 @@ Methodology:
 
     Step 2 - Penetration factor and aerosol loss rate (p, beta; report
     Section 3.4.5.2):
-        Over the window 1 h to 2 h after shower off (E = 0), each pair of
+        Over a fit window with no shower source (E = 0), each pair of
         consecutive valid steps gives one residual of the discrete balance
             r_t = p*lambda*C_out,t + C_t*(1/dt - lambda - beta) - C_{t+1}/dt
         p and beta minimize sum(r_t^2) within the bounds above (BVLS). The
         fit is accepted if a forward-Euler decay with the fitted values gives
-        R² >= 0.75. The pre-shower ratio (C_avg / C_out,avg) /
-        (p*lambda / (lambda + beta)) is reported as a check.
+        R² >= 0.75 over 1 h to 2 h after shower off. Two fit windows are
+        available (FIT_WINDOW_MODES):
+            "pre_shower" (default): shower_on - 6 h to shower_on, where
+                outdoor particles are the only source
+            "decay": 1 h to 2 h after shower off (fit and check on the
+                same data)
+        The pre-shower ratio (C_avg / C_out,avg) / (p*lambda / (lambda +
+        beta)) is reported as a check; in "pre_shower" mode it overlaps the
+        fit window, so it is no longer independent.
 
     Step 3 - Peak time:
         Global argmax of indoor concentration from shower off to 2 h after.
@@ -100,6 +107,11 @@ Update log:
         joint bounded least-squares fit fit_p_beta (V2 report Section
         3.4.5.2). Added calculate_steady_state_ratio and BETA_LIT_H. Removed
         MAX_OTHER_PROCESS_RATE and MIN_POINTS_PENETRATION.
+    2026-12-10  fit_p_beta takes an optional check window, so p and beta can
+        be fitted on the 6 h before shower on and checked on the 1 h to 2 h
+        decay (FIT_WINDOW_MODES, DEFAULT_FIT_WINDOW = "pre_shower",
+        PRE_SHOWER_FIT_HOURS). The 2026-12-09 decay-window fit stays
+        available as "decay".
 """
 
 from datetime import datetime, timedelta
@@ -166,6 +178,14 @@ BETA_UPPER_FACTOR = 10.0
 DECAY_R2_THRESHOLD = 0.75
 # Pre-shower steady-state check window, in hours before shower_on.
 STEADY_STATE_WINDOW_HOURS = (6.0, 1.0)
+# Which window the p / beta fit uses (Dustin, 2026-12-10):
+#   "pre_shower": fit on shower_on - PRE_SHOWER_FIT_HOURS to shower_on, where
+#       outdoor particles are the only source, then run the decay R² check on
+#       1 h to 2 h after shower off.
+#   "decay": fit and check on 1 h to 2 h after shower off (2026-12-09 method).
+FIT_WINDOW_MODES = ("pre_shower", "decay")
+DEFAULT_FIT_WINDOW = "pre_shower"
+PRE_SHOWER_FIT_HOURS = 6.0
 
 # Minimum data point requirements
 # MIN_POINTS_OTHER_PROCESS: the 1-hr fit window contains ~60 points; 10 ensures
@@ -300,13 +320,15 @@ def fit_p_beta(
     bin_num: int,
     lambda_ach: float,
     beta_lit: Optional[float] = None,
+    check_start: Optional[datetime] = None,
+    check_end: Optional[datetime] = None,
 ) -> Dict:
     """
     Fit the penetration factor p and aerosol loss rate beta together.
 
-    Implements report Section 3.4.5.2. With the shower off (E = 0), each pair
-    of consecutive valid steps in the fit window gives one residual of the
-    discrete mass balance (report Eq. 10):
+    Implements report Section 3.4.5.2. With no shower source (E = 0), each
+    pair of consecutive valid steps in the fit window gives one residual of
+    the discrete mass balance (report Eq. 10):
 
         r_t = p*lambda*C_out,t + C_t*(1/dt - lambda - beta) - C_{t+1}/dt
 
@@ -321,10 +343,13 @@ def fit_p_beta(
     negative lower bound admits net growth of smaller particles into the bin.
 
     The fit is accepted if the forward-Euler decay simulated with the fitted
-    p and beta reproduces the measured concentration with R² >= 0.75
-    (DECAY_R2_THRESHOLD). Otherwise p and beta are returned as NaN (bin
-    invalid; downstream code skips the emission rate and Ct prediction) and
-    the raw fit values are kept in p_raw and beta_raw for diagnostics.
+    p and beta reproduces the measured concentration over the check window
+    with R² >= 0.75 (DECAY_R2_THRESHOLD). The check window defaults to the
+    fit window (the "decay" mode); the "pre_shower" mode fits on the 6 h
+    before shower on and passes the 1 h to 2 h decay as the check window.
+    A rejected fit returns p and beta as NaN (bin invalid; downstream code
+    skips the emission rate and Ct prediction) and keeps the raw fit values
+    in p_raw and beta_raw for diagnostics.
 
     Standard errors come from the unconstrained least-squares covariance,
     s² (AᵀA)⁻¹ with s² = RSS / (n - 2). They are not meaningful for a
@@ -332,17 +357,20 @@ def fit_p_beta(
 
     Parameters:
         particle_data (pd.DataFrame): DataFrame with particle concentrations
-        window_start (datetime): Start of the fit window (shower_off + 1 h)
-        window_end (datetime): End of the fit window (shower_off + 2 h)
+        window_start (datetime): Start of the fit window
+        window_end (datetime): End of the fit window
         bin_num (int): Particle bin number (0-11)
         lambda_ach (float): Air change rate (h⁻¹) for one CO2 source
         beta_lit (float, optional): Literature loss rate (h⁻¹) that sets the
             beta bounds; defaults to BETA_LIT_H[bin_num]
+        check_start, check_end (datetime, optional): Window for the decay R²
+            check; both default to the fit window
 
     Returns:
         Dict with p, beta (NaN if rejected), p_raw, beta_raw, p_se, beta_se,
-        p_at_bound, beta_at_bound, fit_rss, beta_r_squared, beta_lit,
-        n_points, c_steady_state; plus skip_reason on failure or rejection
+        p_at_bound, beta_at_bound, fit_rss, beta_r_squared (check window),
+        beta_lit, n_points (fit window), c_steady_state; plus skip_reason on
+        failure or rejection
     """
     if beta_lit is None:
         beta_lit = BETA_LIT_H[bin_num]
@@ -406,6 +434,14 @@ def fit_p_beta(
         cov = rss / (n - 2) * np.linalg.pinv(A.T @ A)
         result["p_se"] = float(np.sqrt(max(cov[0, 0], 0.0)))
         result["beta_se"] = float(np.sqrt(max(cov[1, 1], 0.0)))
+
+    if check_start is not None and check_end is not None:
+        check_mask = (particle_data["datetime"] >= check_start) & (
+            particle_data["datetime"] <= check_end
+        )
+        check_data = particle_data[check_mask]
+        c_inside = np.asarray(check_data[col_inside].values, dtype=np.float64)
+        c_outside = np.asarray(check_data[col_outside].values, dtype=np.float64)
 
     r2 = _decay_r_squared(c_inside, c_outside, p_fit, lambda_ach, beta_fit, dt_h)
     result["beta_r_squared"] = r2
