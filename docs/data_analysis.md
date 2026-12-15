@@ -6,45 +6,50 @@
 > between this repository and the draft report; each names both values so the correct one
 > can be confirmed rather than guessed.
 >
-> The analysis pipeline changed substantially between June and September 2026. Section 3.4
-> describes the current aerosol analysis, built on the MODULAIR-PM fleet. Section 3.9
-> records what the draft report describes that no script in this repository implements.
+> This document describes the code as of 2026-12-15 and the V2 draft report
+> ("Legionella Relevant Aerosol Emissions from Showers to Adjacent Rooms V2"). The aerosol
+> mass balance changed four times between September and December 2026; Section 3.8 records
+> the earlier methods so older figures can be dated. Section 3.9 lists what the V2 draft
+> describes that the code does not yet do.
 
 ---
 
 ## 3.1 Overview
 
-Raw sensor data, shower event logs, and CO₂ injection logs are processed through a Python pipeline (Python 3.14.2; NumPy 2.4.1, SciPy 1.17.0, pandas 2.3.3, Bokeh for interactive figures). All scripts and source modules are archived in the companion data and code repository (DOI: 10.18434/mds2-4153). Four analysis domains are treated:
+Raw sensor data, shower event logs, and CO₂ injection logs are processed through a Python pipeline (Python 3.14.2; NumPy 2.4.1, SciPy 1.17.0, pandas 2.3.3, Bokeh for interactive figures). All scripts and source modules are archived in the companion data and code repository (DOI: 10.18434/mds2-4153). Five analysis domains are treated:
 
-1. **Air change rate (CO₂ decay).** The air exchange rate between Bedroom #1 and its surroundings is determined from the exponential decay of injected CO₂ after each event (Section 3.3).
+1. **Air change rate (CO₂ decay).** The air exchange rate of the bedroom plus bathroom zone is determined from the exponential decay of injected CO₂ after each event (Section 3.3).
 2. **Room uniformity and the room-average concentration.** The MODULAIR-PM fleet installed 2026-06-04 establishes whether the bedroom can be treated as a single well-mixed zone, and produces the position-weighted room average C_room and the correction that transfers it to the single-monitor record (Sections 3.4.1 to 3.4.3).
 3. **Aerosol mass balance.** Penetration factor, aerosol loss rate, and shower emission rate are estimated per event and per size bin from the room-average concentration (Sections 3.4.4 to 3.4.7).
-4. **Environmental conditions.** Relative humidity, temperature, and wind are summarized over pre- and post-shower windows and over the onset and decay windows (Section 3.5).
+4. **Cumulative inhaled count.** The particle count inhaled at the Bed 1 position, and from C_room, over the shower and the 2 hours after (Section 3.4.8).
+5. **Environmental conditions.** Relative humidity, temperature, and wind are summarized over pre- and post-shower windows and over the onset and decay windows (Section 3.5).
 
-All four are driven by a unified event registry (Section 3.2) that assigns a consistent event number, test name, and metadata record to every shower event.
+All five are driven by a unified event registry (Section 3.2) that assigns a consistent event number, test name, and metadata record to every shower event.
 
-### 3.1.1 Which Scripts Are Current
+### 3.1.1 Pipeline Scripts
 
-The aerosol analysis was rebuilt around the MODULAIR-PM fleet between June and September 2026. Not every script in the repository is part of the current pipeline.
+`run_analysis_workflow.py` runs the pipeline in this order: `process_quantaq_data.py`, `process_co2_log.py`, `process_shower_log.py`, `event_registry.py --force`, `co2_decay_analysis.py --entry-stop`, `rh_temp_other_analysis.py`, `particle_decay_analysis.py`, and `particle_emission_variant_figures.py`. The default CO₂ zone ignores `--entry-stop` (Section 3.3.4).
 
-**Current, and the basis for the draft report:**
-
-| Script | Role |
+| Script or module | Role |
 |---|---|
-| `scripts/event_registry.py` | Event registry, naming, exclusions |
-| `scripts/co2_decay_analysis.py` | Air change rate λ |
+| `scripts/event_registry.py` | Event registry, naming, exclusions; runs the CO₂ analysis internally |
+| `scripts/co2_decay_analysis.py`, `src/co2_zone.py` | Air change rate λ for the bedroom plus bathroom zone |
 | `src/moduair_loader.py` | MODULAIR-PM fleet chunk loader |
 | `scripts/moduair_event_peak_times.py` | Per-monitor delta peak times (room uniformity) |
 | `scripts/moduair_bin2_timeseries.py` | Per-bin fleet time series with C_room overlay |
 | `scripts/moduair_correction_factor.py` | Inter-sensor ratios and the 195/813 Deming fit |
 | `scripts/moduair_cave_ratio.py` | C_room, and the C_bed1 to C_room comparison |
+| `src/particle_room_correction.py` | Indoor concentration series for the mass balance (C_room, C_bed1, C_adjusted room) |
+| `scripts/particle_decay_analysis.py` | Aerosol mass balance orchestration and per-event figures |
+| `src/particle_calculations.py`, `src/deposition_model.py` | p and β fit, emission rate, forward-Euler prediction; Lai and Nazaroff (2000) β_lit |
+| `src/particle_emission_variants.py` | The four emission-rate variants E(t)1 to E(t)4 |
+| `src/particle_results_export.py` | `particle_analysis_summary.xlsx`, including the Table 6 sheet |
+| `scripts/particle_emission_variant_figures.py` | Summary, boxplot, and E1 against E3/E4 figures |
+| `scripts/particle_inhalation_dose_analysis.py`, `src/inhalation_dose.py` | Cumulative inhaled count |
+| `scripts/particle_inhalation_dose_boxplots.py` | Inhaled count boxplots |
 | `scripts/export_config_timeseries_fleet.py` | Per-sensor and C_room config time-series exports |
 | `scripts/rh_temp_other_analysis.py` | RH, temperature, and wind summaries |
 | `scripts/hobo_onset_decay_figures.py` | HOBO onset/decay and pre/post figures |
-
-**Superseded.** `scripts/particle_decay_analysis.py` and the calculation functions in `src/particle_calculations.py` implement the earlier single-sensor mass balance: one air change rate (λ_average), one control volume (`BEDROOM_VOLUME_M3 = 36.1`), a four-step R²-based acceptance hierarchy for β, and one emission rate. That path does not use C_room and is not what informs the draft report. It is documented in Section 3.8 because its outputs are still referenced by older figures.
-
-[CHECK: `run_analysis_workflow.py` still lists `scripts/particle_decay_analysis.py` as the final pipeline step, so a full workflow run regenerates superseded outputs alongside current ones. Confirm whether that step should be removed, or the script updated to consume C_room.]
 
 ---
 
@@ -52,9 +57,9 @@ The aerosol analysis was rebuilt around the MODULAIR-PM fleet between June and S
 
 ### 3.2.1 Shower Event Detection
 
-Shower start and stop times are recorded by the automated control system in `shower_log_file.csv`. Each row is a discrete state change: shower on, shower off, bathroom fan on, or bathroom fan off, with a high-resolution timestamp. Consecutive on/off pairs per device are parsed into individual events characterized by start time, stop time, and duration. Only events beginning on or after 2026-01-15 15:00 are retained.
+Shower start and stop times are recorded by the automated control system in `shower_log_file.csv`. Each row is a discrete state change: shower on, shower off, bathroom fan on, or bathroom fan off, with a timestamp in EDT. Consecutive on/off pairs per device are parsed into individual events characterized by start time, stop time, and duration. Only events beginning on or after 2026-01-15 15:00 are retained.
 
-Analysis events run at 03:00 and 15:00 (Section 2.3.2). `scripts/moduair_event_peak_times.py` applies this directly, keeping only ON transitions within ±5 minutes of those two times so that off-hour water temperature verification runs are dropped before any fleet figure is built.
+Analysis events run at 03:00 and 15:00 EDT (Section 2.3.2): 174 and 171 of the 352 numbered events. From 2026-01-15 to 2026-01-21 the protocol also ran at 09:00 and 21:00, which accounts for the remaining 7. `scripts/moduair_event_peak_times.py` keeps only ON transitions within ±5 minutes of 03:00 or 15:00 so that off-hour water temperature verification runs are dropped before any fleet figure is built.
 
 ### 3.2.2 CO₂ Event Matching
 
@@ -62,15 +67,15 @@ CO₂ injection events are logged independently in `CO2_log_file.csv`, which rec
 
 ### 3.2.3 Event Numbering and Naming
 
-Matched shower and CO₂ pairs receive sequential integer event numbers from 1. Each event also receives a structured test name (Section 2.2.6) based on the configuration active at its start time, resolved from the time-stamped transition tables in `src/event_manager.py`. The air change rate λ from the CO₂ decay analysis is stored in the registry for every event with a valid CO₂ match.
+Matched shower and CO₂ pairs receive sequential integer event numbers from 1. Each event also receives a structured test name (Section 2.2.6) based on the configuration active at its start time, resolved from the time-stamped transition tables in `src/event_manager.py`. The registry stores λ_average, λ_out, and λ_entry with their R², and the `co2_monitors` flag (Section 3.3.4), for every event with a valid CO₂ match.
 
 [CHECK: events relying on a synthetic CO₂ record are flagged, but whether they carry a λ forward from the nearest valid event of the same configuration, or are dropped from aerosol analysis entirely, is not stated in the code comments. Confirm the intended behavior and make the code match.]
 
 ### 3.2.4 Exclusion Criteria
 
-Excluded events stay in the registry with `is_excluded = True`, a null event number, and an `exclusion_reason`. Exclusions are applied before any analysis step and excluded events do not appear in summary outputs.
+Excluded events stay in the registry with `is_excluded = True` and an `exclusion_reason`. Exclusions are applied before any analysis step and excluded events do not appear in summary outputs.
 
-**Duration-based exclusion.** Any shower event measuring outside 9 min 55 s to 10 min 5 s is treated as a manual water temperature verification run or a control-system test and excluded, with `exclusion_reason = "Water temperature testing (duration: X.X min)"`.
+**Duration-based exclusion.** Any shower event measuring outside 9 min 55 s to 10 min 5 s is treated as a manual water temperature verification run or a control-system test and excluded with a null event number and `exclusion_reason = "Water temperature testing (duration: X.X min)"`.
 
 **Predefined individual event exclusions.** Five events are excluded for documented confounding activity:
 
@@ -93,9 +98,9 @@ The last two are also permanent changes to the interior surfaces of the test roo
 | 2026-03-14 00:00 to 2026-03-15 12:00 | CO₂ injection system failure |
 | 2026-05-11 00:00 to 2026-05-15 10:00 | CO₂ injection system failure |
 
-**Poor-fit exclusion.** Events whose CO₂ decay regression R² falls below 0.75 are excluded from every analysis domain, CO₂ included (`scripts/event_registry.py`, `_apply_pm_exclusion_checks`; `is_excluded` is shared with the point and date-range exclusions in Section 2.8, so a poor fit removes the event everywhere, not just from aerosol analysis). This threshold now matches the draft report and `co2_decay_analysis.py`'s own `MIN_R_SQUARED` gate; the code previously applied 0.65 while its own docstrings and printed message said 0.75, corrected 2026-09-16.
+Together the predefined exclusions remove 17 of the 352 numbered events.
 
-The bedroom RH mixing check described in earlier drafts of this document has been removed. It is being replaced by a paired outside/entry air-change-rate bound computed from the particle decay window (Section 3.4.6); see that section for the current method.
+**Poor-fit exclusion.** Events whose λ_average regression R² falls below 0.75 are excluded from every analysis domain, CO₂ included (`scripts/event_registry.py`, `_apply_pm_exclusion_checks`). The registry first saves a log without these exclusions, runs the CO₂ analysis, then applies the check, so a rerun never inherits the previous run's poor-fit flags. With the bedroom plus bathroom zone (Section 3.3.4) this removes 40 of the 352 numbered events, 19 of them among the 81 events from 2026-06-03 on. The bedroom-only fit removed 35 of those 81.
 
 ---
 
@@ -103,11 +108,11 @@ The bedroom RH mixing check described in earlier drafts of this document has bee
 
 ### 3.3.1 Tracer Gas Decay Model
 
-Bedroom #1 is treated as a single well-mixed zone. After the mixing fan stops and before the shower begins there are no internal CO₂ sources, and the CO₂ mass balance on the bedroom reduces to:
+Bedroom #1 and Bathroom #1 are treated as a single well-mixed zone (Section 3.3.4). After the mixing fan stops there are no internal CO₂ sources, and the CO₂ mass balance on the zone reduces to:
 
 $$V \frac{dC}{dt} = Q\,C_{bg} - Q\,C \quad\Longrightarrow\quad \frac{dC}{dt} = \lambda \left( C_{bg} - C \right) \tag{3-1}$$
 
-where $C(t)$ [ppm] is the bedroom CO₂ concentration, $\lambda = Q/V$ [h⁻¹] is the air change rate, and $C_{bg}$ [ppm] is a time-constant background concentration representing the mixed composition of air entering the bedroom. Three assumptions underlie Eq. (3-1): CO₂ outside and in the entryway does not change appreciably during the decay, airflow into and out of the room is balanced, and there are no interior CO₂ sources or sinks.
+where $C(t)$ [ppm] is the zone CO₂ concentration, $\lambda = Q/V$ [h⁻¹] is the air change rate, and $C_{bg}$ [ppm] is a time-constant background concentration representing the mixed composition of air entering the zone. Three assumptions underlie Eq. (3-1): CO₂ outside and in the entryway does not change appreciably during the decay, airflow into and out of the zone is balanced, and there are no interior CO₂ sources or sinks.
 
 Integrating with $C(0) = C_0$ and rearranging into a form suitable for linear regression:
 
@@ -116,6 +121,8 @@ $$y(t) \equiv -\ln\!\left[\frac{C(t) - C_{bg}}{C_0 - C_{bg}}\right] = \lambda \c
 A linear regression of $y$ against $t$, with the intercept forced through the origin, gives $\lambda$ as the slope:
 
 $$\hat{\lambda} = \frac{\displaystyle\sum_i t_i \cdot y_i}{\displaystyle\sum_i t_i^2} \tag{3-3}$$
+
+Volume does not enter Eq. (3-3); it matters only in the volume weighting of the zone concentration (Section 3.3.4) and in the aerosol emission rate (Section 3.4.7).
 
 ### 3.3.2 Source Concentration Methods
 
@@ -127,41 +134,47 @@ $C_{bg}$ is not directly measured. Air enters the bedroom through the gap under 
 | Entry only | $C_{ent}$ | $\lambda_{ent}$ |
 | Average | $0.5\,C_{out} + 0.5\,C_{ent}$ | $\lambda_{avg}$ |
 
-Each is averaged over the full decay window to give a single scalar for the regression. All three values, with their R², are written to `co2_lambda_summary.csv` and stored in the event registry.
-
-The draft report uses $\lambda_{out}$ and $\lambda_{ent}$ as a bracket on the true air change rate and carries both separately through the mass balance. The superseded single-sensor pipeline used $\lambda_{avg}$ alone.
+Each is averaged over the full decay window to give a single scalar for the regression. All three values, with their R², are written to `co2_lambda_summary.csv` and stored in the event registry. The draft report carries $\lambda_{out}$ and $\lambda_{ent}$ separately through the mass balance; $\lambda_{avg}$ drives only the poor-fit exclusion (Section 3.2.4).
 
 ### 3.3.3 Data Preprocessing
 
-Aranet4 data from Bedroom, Bathroom, Entry, and Outside are loaded from manufacturer-exported files, parsed, resampled to a regular 1-minute grid by linear interpolation, then smoothed with a 6-minute centered rolling average before the regression.
+Aranet4 data from Bedroom, Bathroom, Entry, and Outside are loaded from manufacturer-exported files (`.xlsx` through March 2026, `.csv` from 2026-03-27), resampled to a regular 1-minute grid by linear interpolation, then smoothed with a 6-minute centered rolling average before the regression.
 
 ### 3.3.4 Bedroom + Bathroom Zone and Regression Window
 
 Since 2026-12-14 the default (`--co2-zone bed_bath`, `src/co2_zone.py`) treats Bedroom #1 and Bathroom #1 as one zone. After a shower, bathroom CO₂ rises above the bedroom and stays 300 to 500 ppm higher through the decay. With the bathroom door open, that CO₂ returns to the bedroom, and the bedroom-only fit failed R² ≥ 0.75 for 35 of 69 events with CO₂ data from 2026-06-03 on (25 of them 03:00 showers).
 
-1. The bathroom series is shifted by the bedroom minus bathroom mean over shower_on − 60 min to shower_on − 45 min (02:00 to 02:15 or 14:00 to 14:15, before the injection at :38). Over 48 events this offset was −110 ppm median (SD 19 ppm), a sensor bias.
-2. With both monitors, $C = (V_{bed}C_{bed} + V_{bath}C_{bath}) / (V_{bed} + V_{bath})$ with $V_{bed}$ = 36.11 m³ and $V_{bath}$ = 16.88 m³. With one monitor (the bathroom Aranet4 stopped logging for 12 h to 7.5 d after several exports), that monitor is used alone and the event is flagged in `co2_monitors`.
+1. The bathroom series is shifted by the bedroom minus bathroom mean over shower_on − 60 min to shower_on − 45 min, before the CO₂ injection at 22 min before the shower. Over all 160 events with both monitors in that window the bathroom read 82 ppm higher (median, SD 35 ppm); over the 48 such events from 2026-06-03 on it read 110 ppm higher (SD 19 ppm). The offset is computed per event.
+2. With both monitors, $C = (V_{bed}C_{bed} + V_{bath}C_{bath}) / (V_{bed} + V_{bath})$ with $V_{bed}$ = 36.11 m³ and $V_{bath}$ = 16.88 m³. With one monitor, that monitor is used alone and the event is flagged in `co2_monitors` (`both`, `bedroom_only`, `bathroom_only`, or `none`). A bathroom series with no data in the baseline window counts as missing, since it cannot be offset. A monitor counts as present when it covers at least 80 % of the decay window.
 3. The decay window is 1 h to 2 h after shower off, the same window as the particle β fit.
 
-For the 69 events, this gives a valid $\lambda_{out}$ for 50 (37 with both monitors, 13 bedroom only), against 32 for the bedroom-only fit. The median $\lambda_{out}$ is 0.19 h⁻¹; for the 28 events valid both ways the zone value is 0.75 times the bedroom-only value (median ratio).
+Of the 255 events with an air change rate, 155 used both monitors, 96 the bedroom only, and 4 the bathroom only. The bathroom Aranet4 started logging 2026-02-26 and stopped for 12 h to 8.5 d on 13 occasions, most beginning at a data export (Section 2.5.2).
 
-The earlier bedroom-only fit (`--co2-zone bedroom`) runs from shower_on + 10 min to shower_on + 2 h 10 min. The 10-minute offset from shower onset lets the airflow transient from shower start settle before the fit begins.
+For the 69 events with CO₂ data from 2026-06-03 on, the zone method gives a valid $\lambda_{out}$ for 50 (37 with both monitors, 13 bedroom only), against 32 for the bedroom-only fit. For the 28 events valid both ways, the zone value is 0.75 times the bedroom-only value (median ratio).
 
-In both modes $C_0$ is the first data point at window start, and $C_{bg}$ is computed once over the full window.
+The earlier bedroom-only fit (`--co2-zone bedroom`) runs from shower_on + 10 min to shower_on + 2 h 10 min. In that mode only, `--entry-stop` truncates the window at the first minute where $C_{bedroom} \leq C_{ent} + 50$ ppm (falling back to $C_{out}$ where entry data is missing), with a 30-minute minimum window.
 
-A minimum initial concentration excess of 50 ppm is required for a valid regression.
+In both modes $C_0$ is the first data point at window start, and $C_{bg}$ is computed once over the full window. A fit is skipped when $C_0 - C_{bg} < 50$ ppm, when fewer than 10 points fall in the window, when λ falls outside 0 h⁻¹ to 10 h⁻¹, or when R² < 0.75 (`MIN_R_SQUARED`).
 
-[CHECK: the code applies the 50 ppm criterion at the start of the window, as $C_0 - C_{bg} \geq 50$ ppm. The draft report states the criterion at the end, as the bedroom concentration at $t$ = 2 h being less than 50 ppm above the outside or entryway average. These reject different events. Confirm which was applied to the reported λ values.]
+### 3.3.5 Air Change Rate Results
 
-An optional mode (`--entry-stop`) truncates the window once the bedroom concentration decays to within 100 ppm of the mean of entry and outside, preventing low-signal points from influencing the fit. It was not enabled for the primary analysis.
+From the 2026-12-15 run: of the 352 numbered events, 17 carry a predefined exclusion, 40 fail the R² check, and 40 have no λ (sensor outages, injection failures, or too small a CO₂ excess), leaving 255 with an air change rate.
 
-### 3.3.5 Uncertainty Considerations
+| Event set | λ_out (h⁻¹) | λ_entry (h⁻¹) |
+|---|---|---|
+| All events | 0.49 ± 0.43 (n 253; median 0.29) | 0.74 ± 0.86 (n 236) |
+| From 2026-06-03 | 0.19 ± 0.06 (n 50; median 0.19) | 0.30 ± 0.15 (n 50) |
+
+Values are mean ± standard deviation.
+
+### 3.3.6 Uncertainty Considerations
 
 1. **Source concentration assumption.** The spread between $\lambda_{out}$ and $\lambda_{ent}$ is the dominant inter-method uncertainty and is reported as a bracket rather than collapsed to a single value.
 2. **Statistical fitting uncertainty.** Standard error of the regression slope, from sensor noise and short-term concentration fluctuation.
-3. **Well-mixed zone assumption.** The single-zone model assumes spatial uniformity of bedroom CO₂ after the mixing fan stops. The 10-minute offset at window start mitigates residual gradients but does not eliminate them. Note that Section 3.4.1 shows the bedroom is *not* uniform for aerosol during the first hour after a warm shower; CO₂ is injected and mixed 15 minutes before the shower and decays over a 2-hour window, which is a different and more favorable mixing problem, but the assumption is not automatically safe.
-4. **CO₂ sensor accuracy.** ±50 ppm ±3 % of reading. At the 1500 ppm to 2000 ppm injection peak, approximately ±95 ppm to ±110 ppm.
-5. **Ambient variability.** Outdoor wind speed and direction drive infiltration. The reported λ is a 2-hour time average, not an instantaneous value.
+3. **Well-mixed zone assumption.** The zone model treats the bedroom plus bathroom as uniform in CO₂ from 1 h after shower off. Section 3.4.3 shows the bedroom is close to uniform for aerosol in that hour and not in the first hour after a warm shower.
+4. **CO₂ sensor accuracy and offset.** ±50 ppm ±3 % of reading; at the 1500 ppm to 2000 ppm injection peak, approximately ±95 ppm to ±110 ppm. The per-event bathroom offset removes the bedroom-to-bathroom bias but not any bias between the indoor monitors and the entry or outside monitors, which enter λ as the background concentration.
+5. **Mixed methods.** Single-monitor events (100 of 255) use one room's concentration; that room's value need not equal the volume-weighted zone value.
+6. **Ambient variability.** Outdoor wind speed and direction drive infiltration. The reported λ is a 1-hour time average, not an instantaneous value.
 
 ---
 
@@ -207,7 +220,7 @@ $$C_{195,\text{corrected}} = m \cdot C_{195,\text{measured}} + b \tag{3-4}$$
 
 Deming rather than ordinary least squares, because OLS assumes the x variable is error free and would bias the slope. Both instruments are the same MODULAIR-PM model, so equal x and y error variance is assumed (delta = 1). Per-bin slope, intercept, and their standard errors are written to `moduair_correction_195_813_fit_jun04_jul16.csv`. The script fits and reports only; it does not modify the historical record.
 
-[CHECK: the fit is produced but no script applies it. Confirm whether the reported single-monitor results have the 195 correction applied, and if so, where that application happens.]
+[CHECK: the fit is produced but no module in `src/` applies it (checked 2026-12-15). The single-monitor series used by the mass balance and the inhaled count is the raw MOD-PM-00195 reading. Confirm whether the correction should be applied.]
 
 ### 3.4.3 Position-Weighted Room Average and Transfer to the Single-Monitor Record
 
@@ -220,9 +233,11 @@ Deming rather than ordinary least squares, because OLS assumes the x variable is
 | Bed | 195, 813 | 0.94 | 0.47 | 0.20 |
 | Low | 515, 465, 943, 516, 467 | 0.47 | 0.00 | 0.20 |
 
-The High zone's upper bound of 2.34 m is the average height of the sloping ceiling. MOD-PM-00555 is deliberately excluded from the Mid zone because it is in the bathroom, not the bedroom. Weights are the fraction of total room height each zone spans. Each zone average is taken over its working monitors, and:
+The High zone's upper bound of 2.34 m is the average height of the sloping ceiling. MOD-PM-00555 is excluded from the Mid zone because it is in the bathroom, not the bedroom. Weights are the fraction of total room height each zone spans. Each zone average is taken over its working monitors, and:
 
 $$C_{room} = 0.32\,C_{high} + 0.28\,C_{mid} + 0.20\,C_{bed} + 0.20\,C_{low} \tag{3-5}$$
+
+[CHECK: the V2 draft replaces C_room with C_zone (its Equation 1), the volume-weighted average of this bedroom value and a bathroom aerosol concentration from MOD-PM-00555. The code computes the bedroom-only Eq. (3-5). MOD-PM-00555 was live only from 2026-06-26 01:00, so a bathroom term exists for 37 of the 81 events from 2026-06-03 on (23 of the 50 with λ). Decide how events before 2026-06-26 are handled before the code is changed.]
 
 **Reporting-monitor filter.** C_room is computed only at 1-minute timestamps where more than eight fleet monitors report a finite, positive reading (`MIN_QUANTS = 8`, applied as strictly greater than). Minutes below that threshold are dropped rather than averaged over a partial fleet. For the aligned per-event curves the filter is applied per timestamp before averaging across events.
 
@@ -234,17 +249,17 @@ $$C_{room} = 0.32\,C_{high} + 0.28\,C_{mid} + 0.20\,C_{bed} + 0.20\,C_{low} \tag
 
 The onset and decay split is the substantive result. Correlation between C_bed1 and C_room is weak during onset and strong during decay, and C_bed1 reads low against C_room in both. The draft report gives average r² = 0.60 for onset and 0.91 for decay across bins up to 3.0 µm, with average slopes of 1.29 and 1.14 respectively. The room is therefore not uniform during the first hour, and is close to uniform during the second.
 
-[CHECK: the draft report's Fig. 9 caption gives the onset slope as 1.25 while its body text gives 1.29, and its body text describes 73 experiments at 38 °C to 41 °C while its Fig. 10 caption describes 77. Confirm all four numbers against `moduair_room_ratio_fit_w38_w41.csv` and the event count the script reports.]
+[CHECK: the V2 draft body text describes 73 experiments at 38 °C to 41 °C, while its Fig. 12 caption and several other passages give 77. The registry lists 81 analysis events from 2026-06-03 03:00 to 2026-07-16, 3 of them before the fleet install on 2026-06-04. Confirm both counts against `moduair_room_ratio_fit_w38_w41.csv` and the event count the script reports.]
 
-**Transfer to the single-monitor record.** The bin-specific ratio of the averaged curves is applied to every event that had only Bed 1, to estimate a room average:
+**Transfer to the single-monitor record.** The bin-specific ratio of the averaged curves can be applied to an event that had only Bed 1, to estimate a room average:
 
 $$C_{adjusted\,room}(t) = C_{bed\,1}(t) \cdot \frac{C_{room,average}(t)}{C_{bed\,1,average}(t)} \tag{3-6}$$
 
-Three ratio curves are derived and applied by water temperature: the W38-W41 curve to events between 38 °C and 41 °C, the 51 °C curve to events above 41 °C, and the 23 °C curve to events below 38 °C.
+`src/particle_room_correction.py` (`build_corrected_inside_data`) applies Eq. (3-6) to MOD-PM-00195 before 2026-06-03, inside each event's window (shower_on − 15 min to deposition_end), choosing the ratio curve by water temperature: the W24 curve below 38 °C, the W38-W41 curve at 38 °C to 41 °C, and the W49 curve above 41 °C. Interior gaps in a curve are interpolated, and minutes past its end reuse the nearest value. Outside the event window MOD-PM-00195 is left raw.
 
-[CHECK: Eq. (3-6) and the temperature-banded application appear in the draft report but in no script in this repository. `moduair_cave_ratio.py` produces the ratio curves; nothing consumes them to build C_adjusted room. Confirm where the adjustment is applied and whether that code should be added here.]
+The V2 draft drops this transfer: it concludes that a single monitor cannot represent the room before 2026-06-03, computes emission rates only for events from 2026-06-03 on, and reports the cumulative inhaled count (Section 3.4.8) for the single-monitor period. The default `--start-date 2026-06-03` in `particle_decay_analysis.py` matches that, so the E(t)3 variant that uses Eq. (3-6) (Section 3.4.7) is empty in a default run.
 
-Two limits on the transfer are worth stating explicitly. The ratio curves for temperatures other than 38 °C to 41 °C rest on two events each, so no uncertainty band is computed for them. And the ratio is derived entirely from the June to July fleet period, then applied backwards across a five-month single-monitor record during which the room's floor surfaces changed twice (Section 2.8).
+Two limits on the transfer remain for anyone running `--all-events`. The ratio curves for temperatures other than 38 °C to 41 °C rest on two events each, so no uncertainty band is computed for them. And the ratio is derived entirely from the June to July fleet period, then applied backwards across a five-month single-monitor record during which the room's floor surfaces changed twice (Section 2.8).
 
 ### 3.4.4 Mass Balance Model
 
@@ -258,89 +273,101 @@ $$\frac{dC}{dt} = p\,\lambda\,C_{out}(t) - \lambda\,C(t) - \beta_{loss}\,C(t) + 
 
 | Symbol | Description | Units |
 |---|---|---|
-| $C(t)$ | Bedroom particle concentration, bin $k$ | # cm⁻³ |
-| $C_{out}(t)$ | Outdoor particle concentration, bin $k$ | # cm⁻³ |
+| $C(t)$ | Indoor particle concentration, bin $k$ | # cm⁻³ |
+| $C_{out}(t)$ | Outdoor particle concentration, bin $k$ (MOD-PM-00785) | # cm⁻³ |
 | $p$ | Penetration factor, fraction of outdoor particles crossing the envelope | dimensionless |
 | $\lambda$ | Air change rate from CO₂ decay (Section 3.3) | h⁻¹ |
 | $\beta_{loss}$ | First-order aerosol loss rate, surface deposition | h⁻¹ |
-| $E(t)$ | Shower aerosol emission rate into the bedroom | # h⁻¹ |
+| $E(t)$ | Shower aerosol emission rate into the control volume | # min⁻¹ |
 | $V$ | Control volume | m³ |
 | $Q$ | Balanced airflow to and from outside the room | m³ h⁻¹ |
 
-Eq. (3-8) assumes all particle loss is first order and does not separate surface deposition from growth of particles into a larger bin. That second point matters: a negative $\beta_{loss}$ is physically interpretable here as net growth of smaller particles into the bin of interest, not as an error.
+Eq. (3-8) assumes all particle loss is first order and does not separate surface deposition from growth of particles into a larger bin. A negative $\beta_{loss}$ is therefore interpretable as net growth of smaller particles into the bin of interest, not as an error.
 
-$p$, $\lambda$, and $\beta_{loss}$ are determined first, then $E(t)$ is solved for.
+The indoor concentration $C(t)$ is the primary series from `src/particle_room_correction.py` (`build_raw_inside_data`): C_room from Eq. (3-5) from 2026-06-03 to 2026-07-16 at every minute with more than eight reporting monitors, with no fallback to MOD-PM-00195 at minutes below that, and the raw MOD-PM-00195 reading before 2026-06-03.
 
-### 3.4.5 Penetration Factor
+By default only events from 2026-06-03 on are analyzed (`ANALYSIS_START_DATE`; `--start-date` changes it and `--all-events` removes it). $p$, $\lambda$, and $\beta_{loss}$ are determined first, then $E(t)$ is solved for.
+
+### 3.4.5 Penetration Factor and Aerosol Loss Rate
 
 One MODULAIR-PM (MOD-PM-00785) sat outdoors for the whole campaign, approximately 5 m from the north wall at 1.5 m above grade. Its concentrations define $C_{out}$.
 
-The penetration factor is the average ratio of indoor to outdoor concentration over a quiet window with no shower emission, taken from 6 hours before shower start to 1 hour before shower start:
+With the shower off there is no emission term. Discretizing Eq. (3-8) with a forward difference over 1-minute steps gives one residual per pair of consecutive valid minutes:
 
-$$p = \left. \frac{\overline{C(t)}}{\overline{C_{out}(t)}} \right|_{-6\,\text{h}}^{-1\,\text{h}} \tag{3-9}$$
+$$r_t = p\,\lambda\,C_{out,t} + C_t\left(\frac{1}{\Delta t} - \lambda - \beta_{loss}\right) - \frac{C_{t+1}}{\Delta t} \tag{3-9}$$
 
-By definition $0 \leq p \leq 1$. Where the measured indoor concentration exceeded the outdoor concentration, $p$ is set to 1.
+Eq. (3-9) is linear in $p$ and $\beta_{loss}$, so both can be found by bounded linear least squares (`scipy.optimize.lsq_linear`), minimizing $\sum r_t^2$. $p$ and $\beta_{loss}$ act together in Eq. (3-9) and are poorly separated by one window: a joint fit on the 1 h to 2 h decay (2026-12-09) put $p$ at its upper bound of 1 in 60 % to 65 % of bin fits and at 0 in 20 % to 28 %. The default two-step fit (`--fit-window two_step`, `fit_beta_then_p`, 2026-12-10) uses two windows instead:
 
-Bins above 4.0 µm carry too few valid data for a penetration factor across most events.
+1. **β step.** Hold $p = 1$ and fit $\beta_{loss}$ over 1 h to 2 h after shower off, where Section 3.4.3 shows the room is close to uniform and the $p\lambda C_{out}$ term is small next to the two loss terms.
+2. **Acceptance.** Run a forward-Euler decay with the fitted values over the same window. If R² < 0.75 against the measured concentration, the bin is invalid for that λ source: $p = \beta_{loss}$ = NaN, and no emission rate or prediction is computed.
+3. **p step.** Hold the fitted $\beta_{loss}$ and fit $p$ over shower_on − 6 h to shower_on, where outdoor air is the only source and the $p\lambda C_{out}$ term is of similar size to the loss terms. A bin with no valid data in this window is invalid.
 
-[CHECK: two different penetration windows are documented. Eq. (3-9) is the draft report's definition, a single window from 6 h to 1 h before the shower. The superseded `src/particle_calculations.py` uses paired 6-hour windows before and after the event, chosen by time of day (before 20:00 to 02:00 and after 08:00 to 14:00 for night events, the reverse for day events), averaged and then capped at 1.0. Confirm which window produced the reported penetration factors, and note that the reported table stops at 3.0 µm to 4.0 µm while this document's bin table runs to 10.0 µm.]
+**Bounds.** $0 \leq p \leq 1$, and $-\beta_{lit} \leq \beta_{loss} \leq 10\,\beta_{lit}$. $\beta_{lit}$ is the smooth-surface deposition rate from Lai and Nazaroff (2000), Table 2 (`src/deposition_model.py`), for the bedroom at each bin's geometric-mean diameter: plan 3.778 m by 3.893 m (14.71 m²), ceiling 2.1 m to 2.7 m, closet excluded, $V$ = 36.1086 m³, friction velocity $u^*$ = 1 cm s⁻¹, particle density 1.0 g cm⁻³, air at 293 K. The negative lower bound admits net growth into the bin.
 
-### 3.4.6 Aerosol Loss Rate
+| Bin (µm) | 0.35–0.46 | 0.46–0.66 | 0.66–1.0 | 1.0–1.3 | 1.3–1.7 | 1.7–2.3 | 2.3–3.0 | 3.0–4.0 | 4.0–5.2 |
+|---|---|---|---|---|---|---|---|---|---|
+| β_lit (h⁻¹) | 0.011 | 0.018 | 0.036 | 0.066 | 0.11 | 0.19 | 0.32 | 0.56 | 0.95 |
 
-With the shower off there is no emission term, and Eq. (3-8) reduces to:
+Two fits are made per bin and event, one with $\lambda_{out}$ and one with $\lambda_{ent}$. The other two modes remain for comparison: `pre_shower` fits $p$ and $\beta_{loss}$ together on the 6 h before shower on and checks R² on the 1 h to 2 h decay; `decay` fits both together on the 1 h to 2 h decay.
 
-$$\frac{dC}{dt} = p\,\lambda\,C_{out}(t) - \lambda\,C(t) - \beta_{loss}\,C(t) \tag{3-10}$$
+**Pre-shower ratio (reported only).** Over shower_on − 6 h to shower_on − 1 h, the steady-state ratio $(\overline{C}/\overline{C_{out}}) / (p\lambda/(\lambda + \beta_{loss}))$ is written to the `steady_state_ratio` sheet. In the two-step mode this window overlaps the window where $p$ is fitted, so it is not an independent check; the V2 draft no longer reports it.
 
-$\beta_{loss}$ is assumed constant through an event. Discretizing with a forward difference:
+**Results, 2026-12-15 run** (two-step fit, bedroom plus bathroom λ, 50 events from 2026-06-03). Mean ± standard deviation over valid fits; n is λ_out / λ_entry.
 
-$$\frac{C_{t_{i+1}} - C_t}{\Delta t} = p\,\lambda\,C_{out,t} - \lambda\,C_t - \beta_{loss}\,C_t \tag{3-11}$$
+| Bin (µm) | n | β_loss,out (h⁻¹) | β_loss,entry (h⁻¹) | p_out | p_entry |
+|---|---|---|---|---|---|
+| 0.35–0.46 | 26 / 19 | 0.053 ± 0.044 | 0.061 ± 0.047 | 0.85 ± 0.22 | 0.83 ± 0.20 |
+| 0.46–0.66 | 45 / 38 | 0.093 ± 0.051 | 0.049 ± 0.062 | 0.95 ± 0.18 | 0.94 ± 0.20 |
+| 0.66–1.0 | 45 / 44 | 0.14 ± 0.059 | 0.073 ± 0.077 | 0.98 ± 0.15 | 0.97 ± 0.15 |
+| 1.0–1.3 | 45 / 44 | 0.20 ± 0.068 | 0.13 ± 0.088 | 0.98 ± 0.073 | 0.96 ± 0.10 |
+| 1.3–1.7 | 45 / 44 | 0.26 ± 0.076 | 0.19 ± 0.11 | 0.99 ± 0.045 | 0.95 ± 0.10 |
+| 1.7–2.3 | 43 / 42 | 0.40 ± 0.087 | 0.32 ± 0.12 | 0.97 ± 0.094 | 0.92 ± 0.15 |
+| 2.3–3.0 | 44 / 44 | 0.56 ± 0.15 | 0.49 ± 0.19 | 0.93 ± 0.15 | 0.86 ± 0.21 |
+| 3.0–4.0 | 28 / 27 | 0.89 ± 0.26 | 0.81 ± 0.31 | 0.95 ± 0.14 | 0.91 ± 0.22 |
+| 4.0–5.2 | 13 / 14 | 1.2 ± 0.34 | 1.2 ± 0.37 | 1.0 ± 0 | 0.97 ± 0.067 |
 
-and rearranging for the loss rate at each time step:
+The 5.2 µm to 6.5 µm bin has one valid fit and the two larger bins none. $\beta_{loss,out}$ is below the mean $\lambda_{out}$ of 0.19 h⁻¹ for bins below 1.0 µm and above it from 1.3 µm. Against the bedroom-only λ of 2026-12-10, $\beta_{loss}$ rose 0.04 h⁻¹ to 0.07 h⁻¹ below 3 µm, which offsets the 25 % lower λ.
 
-$$\beta_{loss} = \frac{1}{\Delta t} - \lambda - \frac{C_{t_{i+1}}}{C_t\,\Delta t} + \frac{p\,\lambda\,C_{out,t}}{C_t} \tag{3-12}$$
+### 3.4.6 Peak Time and Forward-Euler Prediction
 
-Per-step values are averaged over 1 hour after shower off to 2 hours after shower off. That window is chosen deliberately: Section 3.4.3 shows the room reaches a near-uniform concentration only in the second hour, so the well-mixed assumption behind Eq. (3-10) holds there and not in the first hour.
+The peak time for each bin is the global maximum of the indoor concentration between shower off and 2 h after shower off, with no smoothing. It does not depend on λ, so one peak time is shared by every variant.
 
-Two loss rates are computed per event, one from $\lambda_{out}$ giving $\beta_{loss,out}$ and one from $\lambda_{ent}$ giving $\beta_{loss,entry}$, so the λ bracket carries through.
+The predicted concentration runs from shower on to 2 h after shower off as one forward-Euler simulation with time-varying $C_{out}$:
 
-The loss rate is not computed when there is no air change rate for the event, or when the bin lacks continuous measurement for the full 2 hours after the shower. The second condition mostly affects bins above 3.0 µm.
+$$C_{t+1} = C_t + \Delta t\left[p\,\lambda\,C_{out,t} - C_t(\lambda + \beta_{loss}) + E_t/V\right] \tag{3-10}$$
 
-Across events the loss rate runs roughly 5 to 10 times smaller than the air change rate. Some values are negative, which reflects growth of smaller particles into the bin of interest rather than a fitting failure.
-
-[CHECK: the draft report gives the mean $\beta_{loss,out}$ for the 0.66 µm to 1.0 µm bin as −0.13 h⁻¹ ± 0.4 h⁻¹, then gives $\beta_{loss,entry}$ as 0.93 h⁻¹ ± 0.89 h⁻¹, which is character for character the $\lambda_{ent}$ value stated two paragraphs earlier. One of the two is a copy-paste error. Confirm the real $\beta_{loss,entry}$.]
+with $E_t = E_{average}$ (Section 3.4.7) from shower on to the peak time and $E_t = 0$ after. $C_0$ is the measured concentration at shower on. The emission-phase R² compares the prediction with the measured concentration from shower on to the peak.
 
 ### 3.4.7 Emission Rate
 
-Solving Eq. (3-8) for the emission term at each time step:
+Solving Eq. (3-8) for the emission term at each 1-minute step:
 
-$$E_t = p\,\lambda\,V\,C_{out,t} + \frac{V\left(C_t - C_{t_{i+1}}\right)}{\Delta t} - \lambda\,V\,C_t - \beta_{loss}\,V\,C_t \tag{3-13}$$
+$$E_t = \frac{V\left(C_{t+1} - C_t\right)}{\Delta t} - p\,\lambda\,V\,C_{out,t} + \lambda\,V\,C_t + \beta_{loss}\,V\,C_t \tag{3-11}$$
 
-$E_t$ is computed from shower on until the concentration in the bin first falls below the previous time step, that is, over the rising limb only. The average over those $n$ rising steps is:
+$E_t$ is computed from shower on to the peak time (Section 3.4.6). $E_{average}$ is the mean of the positive $E_t$ values in that window, in # min⁻¹; at least 3 valid steps are required. $E_{total}$ is the trapezoidal integral of $\max(E_t, 0)$ over the same window, in particles.
 
-$$E_{average} = \Delta t \cdot \frac{E_{t_i} + E_{t_{i+1}} + \dots + E_{t_n}}{n} \tag{3-14}$$
+[CHECK: the V2 draft's Equation 11 writes $E_{average} = \Delta t \cdot (E_{t_i} + \dots + E_{t_n})/n$, which has units of particles, and takes $n$ as the steps where the concentration rises. The code reports the mean of positive $E_t$ without the $\Delta t$ factor, and the integral separately as $E_{total}$. The 2026-12-15 tracked corrections to the V2 draft align the text with the code and flag the equation.]
 
-[CHECK: Eq. (3-14) as written in the draft report multiplies a mean rate by a single time step, so with $E_t$ in # h⁻¹ the result carries units of particles, not particles per hour. Either the $\Delta t$ factor does not belong and the quantity is a mean rate, or the $1/n$ does not belong and the quantity is a time-integrated total. Confirm which is intended and correct the equation and the axis labels together.]
+**Four emission variants** (`src/particle_emission_variants.py`):
 
-**Eight emission variants.** Rather than commit to a single set of inputs, eight emission rates are computed per bin per event from the combinations in Table 3-1. The maximum and minimum $E_{average}$ across the eight are the values presented in the results figures, so the reported emission rate is an interval rather than a point estimate.
+| Variant | λ and β source | Concentration series | Volume | Output prefix |
+|---|---|---|---|---|
+| E(t)1 | λ_out, with its own p and β | primary | 36.1086 m³ (bedroom) | `bin{n}_outside_*` |
+| E(t)2 | λ_entry, with its own p and β | primary | 36.1086 m³ | `bin{n}_entry_*` |
+| E(t)3 | λ_out, with its own p and β | C_adjusted room, events before 2026-06-03 only | 36.1086 m³ | `bin{n}_adjusted_*` |
+| E(t)4 | λ_out, reusing E(t)1's p, β, and peak time | primary | 52.9903 m³ (bedroom plus bathroom) | `bin{n}_bathroom_*` |
 
-**Table 3-1. Input combinations for the eight emission calculations.**
+Both volumes are from the architectural CAD drawings. E(t)4 does not refit $p$ or $\beta_{loss}$, because Eq. (3-9) has no volume term. The V2 draft's three variants map to these as draft E(t)1 = E(t)1, draft E(t)2 = E(t)2, and draft E(t)3 = E(t)4; its 54.6 m³ was corrected to 53.0 m³ (Dustin Poppendieck, 2026-12-09).
 
-| Parameter | | E₁ | E₂ | E₃ | E₄ | E₅ | E₆ | E₇ | E₈ |
-|---|---|---|---|---|---|---|---|---|---|
-| Air change rate | λ_entry | X | X | X | X | | | | |
-| | λ_out | | | | | X | X | X | X |
-| Aerosol loss rate | β_loss,entry | X | X | X | X | | | | |
-| | β_loss,out | | | | | X | X | X | X |
-| Concentration | C_room(t) | X | X | | | X | X | | |
-| | C_adjusted room(t) | | | X | X | | | X | X |
-| Volume | 35.9 m³ | X | | X | | X | | X | |
-| | 54.6 m³ | | X | | X | | X | | X |
+E(t)1 and E(t)2 feed the downstream water temperature, spray pattern, and door boxplots. For the 30 events valid in both the 2026-12-10 bedroom-only λ run and the 2026-12-15 zone run, the ratio of new to old $E_{average}$ has a median of 0.99 to 1.00 in every bin, because the $V\,\Delta C/\Delta t$ term in Eq. (3-11) is larger than the λ and β terms during the rising limb.
 
-The two concentration series are alternatives only for events with a single monitor. For events with nine or more monitors, $C_{room}$ is used and the variant count halves. The larger volume includes the bathroom inside the mass balance control volume; the smaller is the bedroom alone.
+### 3.4.8 Cumulative Inhaled Count
 
-[CHECK: neither volume appears in this repository. `src/particle_calculations.py` carries `BEDROOM_VOLUME_M3 = 36.1`, annotated as 36.10859771 m³ from CAD, against the report's 35.9 m³. The 54.6 m³ combined volume has no stated derivation anywhere. Confirm both, and state whether 54.6 m³ accounts for the shower enclosure and the bathroom's own ceiling height.]
+`scripts/particle_inhalation_dose_analysis.py` (with `src/inhalation_dose.py`) computes, per event and bin, the particle count inhaled by a sedentary person breathing 5.0 L min⁻¹ (EPA Exposure Factors Handbook, Chapter 6):
 
-[CHECK: no script in this repository computes Eq. (3-13), Eq. (3-14), or Table 3-1. Confirm where the eight emission variants are calculated so the code can be brought into the repository or the external tool can be cited.]
+$$N_{total} = \sum_{t = 0}^{130\,\text{min}} Q_{resp} \left[C(t) - C_{background}\right] \Delta t \tag{3-12}$$
+
+$C_{background}$ is the mean concentration over the 15 minutes before shower on, and the sum runs from shower on to 130 min after (the 10-minute shower and 2 hours). Two series are computed and never blended: `quantaq`, from MOD-PM-00195 at the Bed 1 position for every event, and `croom`, from C_room for 2026-06-03 to 2026-07-16 only. Excluded events are skipped. In the 2026-12-15 run, 54 events have both values for bin 2; the mean absolute difference between them is 16 % of the C_room value and the mean signed difference is −2 %.
 
 ---
 
@@ -354,6 +381,8 @@ The two concentration series are alternatives only for events with a single moni
 - **Post-shower response:** 2 hours after shower offset (`POST_SHOWER_HOURS = 2`).
 
 Mean and standard deviation are computed per sensor per window. The post-shower window matches the aerosol deposition window, so environmental conditions and aerosol behavior can be compared directly.
+
+The script also draws per-event RH, temperature, and wind time series for every event. On 2026-12-15 that step ran out of memory after 45 minutes on a laptop with all 352 events; `--max-plot-events` or `--events` limits it. The summary workbook is written before the plots.
 
 ### 3.5.2 Onset and Decay Windows
 
@@ -382,7 +411,7 @@ The MODULAIR-PM `met_rh` and `met_temp` channels are excluded from all bedroom c
 
 Mean and standard deviation across the five sensors are computed over the 30-minute pre-shower window, with combined uncertainty estimated as:
 
-$$u_{RH} = \frac{1.96\,\sigma_{RH}}{\sqrt{n}} \tag{3-15}$$
+$$u_{RH} = \frac{1.96\,\sigma_{RH}}{\sqrt{n}} \tag{3-13}$$
 
 where $\sigma_{RH}$ is the sample standard deviation across the $n$ available sensors and 1.96 is the 97.5th percentile of the standard normal distribution. Temperature is treated identically. These values are written to the `Bedroom_Conditions` sheet of `rh_temp_wind_summary.xlsx` and are exempt from the significant-figure rounding in Section 3.7.1.
 
@@ -401,14 +430,16 @@ For event-level RH time-series figures, sensors with limited relevance to the ba
 | Criterion | Applied at | Disposition |
 |---|---|---|
 | Shower duration outside 10.0 min ± 5 s | All analysis | `is_excluded = True`; `event_number = NaN`; retained in registry |
-| Four predefined individual events | All analysis | `is_excluded = True`; retained in registry |
+| Five predefined individual events | All analysis | `is_excluded = True`; retained in registry |
 | Four predefined date ranges | All analysis | `is_excluded = True`; retained in registry |
-| Initial CO₂ concentration excess below 50 ppm | CO₂ decay (λ) | Event excluded from λ only |
-| CO₂ decay regression R² below 0.75 | All analysis | `is_excluded = True`; event excluded from CO₂, aerosol, and RH/temp analysis alike |
+| Shower before 2026-06-03 | Aerosol mass balance (default) | Not analyzed unless `--all-events` or `--start-date` is given |
+| Initial CO₂ concentration excess below 50 ppm, fewer than 10 points, or λ outside 0 h⁻¹ to 10 h⁻¹ | CO₂ decay (λ) | λ for that source is NaN |
+| λ_average regression R² below 0.75 | All analysis | `is_excluded = True`; event excluded from CO₂, aerosol, and RH/temp analysis alike |
 | Fewer than nine fleet monitors reporting at a minute | C_room | Minute dropped; no partial-fleet average |
 | Monitor not yet installed at event time | Fleet per-sensor exports and delta peak times | That monitor blank for that event; other monitors unaffected |
-| No continuous measurement over the 2 h after shower off | Aerosol loss rate | Bin excluded; primarily affects bins above 3.0 µm |
-| No air change rate for the event | Aerosol loss rate and emission rate | Both excluded |
+| Forward-Euler decay R² below 0.75, or no valid data in the β or p window | p and β fit | Bin invalid for that λ source; no E or prediction |
+| No air change rate for the event | p, β, and emission rate | Event skipped |
+| Fewer than 3 valid steps from shower on to peak | Emission rate | E is NaN for that bin |
 
 Two monitor-level exclusions are permanent rather than per-event. MOD-PM-00401 reads exactly zero for roughly 90 % of the fleet window and is dropped from the per-bin time series and flagged in the delta-peak output. MOD-PM-00555 is in the bathroom and is excluded from the C_mid zone average.
 
@@ -444,15 +475,16 @@ Water temperature groupings in boxplots include only baseline configurations, me
 
 ### 3.7.3 Output Files
 
-**Table 3-3. Principal analysis outputs, current pipeline.**
+**Table 3-3. Principal analysis outputs.**
 
 | Script | Output | Contents |
 |---|---|---|
-| `event_registry.py` | `event_log.csv` | Event registry: numbers, test names, λ, exclusion flags |
-| `co2_decay_analysis.py` | `co2_lambda_summary.csv` | Per-event λ for all three source methods, R², window details |
+| `event_registry.py` | `event_log.csv` | Event registry: numbers, test names, λ, `co2_monitors`, exclusion flags |
+| `co2_decay_analysis.py` | `co2_lambda_summary.csv` | Per-event λ for all three source methods, R², window, `co2_zone`, `co2_monitors`, `bath_offset_ppm` |
 | `co2_decay_analysis.py` | `co2_lambda_overall_summary.csv` | λ statistics aggregated by configuration |
 | `co2_decay_analysis.py` | `plots/event_figures/co2_decay/event_NN-*.png` | Per-event CO₂ concentration and decay fit |
 | `co2_decay_analysis.py` | `plots/air_change_rate_boxplot.png` | λ by water temperature, baseline configurations |
+| `co2_lambda_source_figure.py` | `plots/co2/co2_lambda_entry_outside.html` | λ_entry against λ_out |
 | `moduair_correction_factor.py` | `moduair_correction_195_813_fit_jun04_jul16.csv` | Per-bin Deming fit of 813 against 195: slope, intercept, standard errors |
 | `moduair_correction_factor.py` | `moduair_correction_factor_ratios_jun04_jul16.csv` | The three diagnostic ratios per bin |
 | `moduair_correction_factor.py` | `moduair_correction_factor_summary_jun04_jul16.csv` | Ratio summary statistics |
@@ -464,10 +496,15 @@ Water temperature groupings in boxplots include only baseline configurations, me
 | `moduair_bin2_timeseries.py` | `plots/moduair_correction/bin{0-10}_timeseries.html` | Fleet concentration per bin with C_room overlay |
 | `moduair_event_peak_times.py` | `moduair_event_peak_times.csv` | Event by monitor delta peak time, minutes |
 | `moduair_event_peak_times.py` | `plots/moduair_correction/event_delta_peak_times.html` | Delta peak time figure |
+| `particle_decay_analysis.py` | `particle_analysis_summary.xlsx` | Sheets `all_results`, `run_info` (fit mode, windows, bounds, start date), `p_penetration`, `beta_deposition`, `steady_state_ratio`, `table6`, `beta_r_squared`, `E_emission`, `E_total_particles`, `E_r_squared`, `peak_comparison` |
+| `particle_decay_analysis.py` | `plots/event_figures/pm_decay/event_NN-*.png` | Per-event measured and predicted concentration with emission panels (E(t)1) |
+| `particle_emission_variant_figures.py` | `plots/*.html`, `plots/*.png` | Summary, boxplot, and E1 against E3/E4 figures |
+| `particle_inhalation_dose_analysis.py` | `inhaled_dose_summary.xlsx` | Per-event, per-bin cumulative inhaled count, quantaq and croom series |
+| `particle_inhalation_dose_boxplots.py` | `plots/*.png` | Inhaled count boxplots |
 | `export_config_timeseries_fleet.py` | `output/event_config_timeseries_fleet/MOD-PM-<sn>/*.xlsx` | Per-monitor aggregated and raw config time series |
 | `export_config_timeseries_fleet.py` | `output/event_config_timeseries_fleet/C_room/*.xlsx` | C_room aggregated and raw config time series |
 | `export_config_timeseries.py` | `output/event_config_timeseries.xlsx` | Single-sensor 1-min config time series |
-| `export_event_timeseries.py` | `output/event_N_timeseries.xlsx` | Single-event predicted and measured concentration, all bins |
+| `export_event_timeseries.py` | `output/event_N_timeseries.csv` | Single-event predicted and measured concentration, all bins |
 | `rh_temp_other_analysis.py` | `rh_temp_wind_summary.xlsx` | RH, temperature, wind statistics; `Bedroom_Conditions`; `Event_Log` |
 | `rh_temp_other_analysis.py` | `plots/event_figures/{rh,temperature,wind}_timeseries/event_NN-*.png` | Per-event environmental figures |
 | `hobo_onset_decay_figures.py` | `output/plots/hobo/hobo_{temp,rh}_onset_decay.html` | HOBO onset and decay scatter |
@@ -477,32 +514,30 @@ The fleet exports cover events whose shower_on falls in 2026-06-03 through 2026-
 
 ---
 
-## 3.8 Superseded Single-Sensor Pipeline
+## 3.8 Earlier Mass Balance Methods
 
-`scripts/particle_decay_analysis.py`, with the calculation functions in `src/particle_calculations.py`, implements the aerosol mass balance as it stood before the fleet was installed. It is retained because older figures reference its outputs, and is recorded here so those figures can be dated correctly. It is not the basis of the draft report.
+Older figures and workbooks were produced by methods that are no longer the default. They are listed by date so those outputs can be identified. Each change is also recorded in the update logs of `scripts/particle_decay_analysis.py`, `src/particle_calculations.py`, and `scripts/co2_decay_analysis.py`.
 
-It differs from Sections 3.4.4 to 3.4.7 in five ways:
-
-1. One air change rate, $\lambda_{avg}$, rather than the $\lambda_{out}$ and $\lambda_{ent}$ bracket.
-2. One control volume, `BEDROOM_VOLUME_M3 = 36.1`, rather than 35.9 m³ and 54.6 m³.
-3. Measured $C_{in}$ from MOD-PM-00195 alone, with no C_room and no adjustment.
-4. Penetration from paired 6-hour windows before and after the event, chosen by time of day, averaged and capped at 1.0, rather than a single 6 h to 1 h pre-shower window.
-5. $\beta$ from a trimmed mean over the full 2-hour post-shower window with a 5.0 h⁻¹ upper cap and a 5th to 95th percentile trim, then a four-step acceptance hierarchy testing forward Euler R² ≥ 0.80 against the unclamped mean, then a non-negative clamp, then $\beta = 0$, then NaN. The current approach instead restricts the average to the second hour, where Section 3.4.3 shows the room is near-uniform, and admits negative values as particle growth.
-
-Its principal output is `particle_analysis_summary.xlsx`.
+| Dates | Method |
+|---|---|
+| to 2026-09-17 | MOD-PM-00195 alone, one λ (λ_average), one volume (36.1 m³). p from paired 6-hour windows before and after the event, chosen by time of day, averaged and capped at 1.0. β from a trimmed mean of per-step values over the 2 hours after shower off (5.0 h⁻¹ cap, 5th to 95th percentile trim), accepted through a four-step hierarchy (unclamped, clamped ≥ 0, β = 0, NaN) at forward-Euler R² ≥ 0.80. |
+| 2026-09-16 | λ_out and λ_entry carried separately; poor-fit exclusion threshold corrected from 0.65 to 0.75. |
+| 2026-09-18 | C_room replaces MOD-PM-00195 in the fleet period; Eq. (3-6) correction before it. |
+| 2026-09-22 | Four variants E(t)1 to E(t)4; volumes 36.1086 m³ and 52.9903 m³; β reduced to one step (trimmed mean kept if R² ≥ 0.75, else NaN). |
+| 2026-12-09 | Joint bounded least-squares fit of p and β on the 1 h to 2 h decay (Eq. (3-9)); bounds from Lai and Nazaroff (2000). |
+| 2026-12-10 | Events limited to 2026-06-03 on; `pre_shower` trial, then the two-step fit as default. |
+| 2026-12-14 | λ from the offset-corrected bedroom plus bathroom zone, 1 h to 2 h after shower off. |
 
 ---
 
-## 3.9 Divergence Between This Repository and the Draft Report
+## 3.9 Divergence Between This Repository and the V2 Draft Report
 
-Three parts of the draft report's analysis are not implemented by any script here. They are listed together so they can be resolved as one decision rather than found one at a time.
+| Report element | Status in this repository |
+|---|---|
+| C_zone with a bathroom aerosol term (V2 Equation 1) | Not implemented; C_room is bedroom only (Section 3.4.3). MOD-PM-00555 data exist only from 2026-06-26 01:00 |
+| Equation 11 ($\Delta t$ times the mean of $E_t$; $n$ = rising steps) | Code takes the mean of positive $E_t$ from shower on to the peak, without $\Delta t$ (Section 3.4.7) |
+| Bedroom floor area 16.5 m² | CAD gives 14.71 m² (3.778 m by 3.893 m), closet excluded |
+| 195/813 correction | Fit produced, never applied (Section 3.4.2) |
+| Event counts 77 and 73 for the fleet period | Registry lists 81 analysis events from 2026-06-03; 50 have λ |
 
-| Report element | Where it appears | Status in this repository |
-|---|---|---|
-| $C_{adjusted\,room}(t)$, Eq. (3-6), and its temperature-banded application | Report Section 3.3.2, Equation 2 | Ratio curves are produced by `moduair_cave_ratio.py`; nothing consumes them to build the adjusted series |
-| Eight emission variants, Table 3-1, and Eq. (3-13) and (3-14) | Report Section 3.3.2, Table 6 and Equations 10 and 11 | Not implemented anywhere |
-| Control volumes 35.9 m³ and 54.6 m³ | Report Section 3.3.2, Table 6 | Only `BEDROOM_VOLUME_M3 = 36.1` exists |
-
-Applying the 195 correction from Section 3.4.2 is a fourth case: the per-bin Deming fit is produced, but no script applies it to the historical record.
-
-Resolving these means either bringing the calculation into this repository, or citing the external tool that performs it and archiving its inputs and outputs alongside the code.
+Items resolved since the 2026-09-16 version of this document: the C_adjusted room transfer (implemented in `src/particle_room_correction.py`, then dropped from the report), the emission variants (implemented in `src/particle_emission_variants.py`), the control volumes (36.1086 m³ and 52.9903 m³ from CAD; the report's 54.6 m³ corrected to 53.0 m³), the penetration window (replaced by the two-step fit), and the β_loss,entry copy-paste value (the report's Table 6 now comes from `particle_analysis_summary.xlsx`).

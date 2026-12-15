@@ -30,7 +30,7 @@ The test area comprised two adjacent rooms: Bathroom #1 and Bedroom #1 (Fig. 2-1
 
 **Bathroom #1** has a floor area of 7.09 m² (76.33 ft²) and is in the north-central section of the home. [CHECK: the draft report gives the bathroom as 7 m²; this document gives 7.09 m² from the CAD floor plan. Confirm which is reported.] It contains a [PLACEHOLDER: describe the shower fixture, e.g. fiberglass tub/shower combination or dedicated shower stall, and interior shower dimensions]. A shower curtain was drawn closed for every shower event. The bathroom is equipped with a ceiling-mounted exhaust fan with a measured flow rate of 35.6 m³ h⁻¹ [PLACEHOLDER: confirm fan manufacturer, model, and rated airflow, and the method used to measure 35.6 m³ h⁻¹]. A linen closet (0.72 m², 7.73 ft²) and a utility room (3.66 m², 39.39 ft²) adjoin the bathroom on its west side.
 
-**Bedroom #1** has a floor area of 14.71 m² (158.31 ft²) and a volume of 36.1 m³ (36.10859771 m³ from architectural CAD drawings; `BEDROOM_VOLUME_M3` in `src/particle_calculations.py`). [CHECK: the draft report gives the bedroom floor area as 16.5 m² and uses control volumes of 35.9 m³ (bedroom) and 54.6 m³ (bedroom plus bathroom) in the emission calculation. Neither 35.9 m³ nor 54.6 m³ appears in any script in this repository. Confirm the reported floor area, and the basis and provenance of both volumes.] The ceiling is not flat: it rises from 2.1 m at the windows to 2.7 m at the closet wall. This pitch matters for the aerosol analysis, because the highest-mounted monitors sit under the peak (Section 2.5.1).
+**Bedroom #1** has a floor area of 14.71 m² (158.31 ft²; 3.778 m by 3.893 m, closet excluded) and a volume of 36.1 m³ (36.1086 m³ from architectural CAD drawings; `BEDROOM_VOLUME_M3` in `src/particle_calculations.py`). The bedroom plus bathroom volume is 52.99 m³ (52.9903 m³ from CAD; `BEDROOM_BATHROOM_VOLUME_M3`), so the bathroom volume is 16.88 m³. The V2 draft report used 54.6 m³ for the combined volume; the CAD value is correct (Dustin Poppendieck, 2026-12-09), and the 2026-12-15 tracked corrections change it to 53.0 m³. [CHECK: the V2 draft gives the bedroom floor area as 16.5 m², which does not match the 14.71 m² CAD plan. Confirm the reported floor area.] The ceiling is not flat: it rises from 2.1 m at the windows to 2.7 m at the closet wall. This pitch matters for the aerosol analysis, because the highest-mounted monitors sit under the peak (Section 2.5.1).
 
 Bedroom #1 shares a common wall with Bathroom #1 and the two rooms are connected by an interior [PLACEHOLDER: solid-core / hollow-core] door nominally [PLACEHOLDER: door width × height, mm]. A separate interior door on the east wall opens to the main hallway. Each door has a ventilation gap of 4 cm to 7 cm at the bottom. With the HVAC vents sealed and the bedroom door closed, most of the air exchange between the bedroom and the rest of the home occurred through the gap under the bedroom door; the remainder occurred through cracks and other openings in the exterior and interior walls.
 
@@ -57,7 +57,7 @@ Seven independent experimental variables were varied across the test period (Tab
 
 | Variable | Levels | Values |
 |---|---|---|
-| Water temperature code | 17 | W11, W14, W22, W23, W24, W25, W30, W37, W38, W40, W43, W48, W49, W52, W53 °C (W23 is retained for documentation only; its events fall inside an excluded range) |
+| Water temperature code | 15 | W11, W14, W22, W23, W24, W25, W30, W37, W38, W40, W43, W48, W49, W52, W53 °C (W23 is retained for documentation only; its events fall inside an excluded range) |
 | Shower head type | 4 | Standard, Pepco, FilterWand, Used |
 | Spray pattern | Up to 4 per head | Wide, Narrow, Mid (Pepco); rainfall, 12Nozzle, SingleWide, SingleNarrow (Used); none (Standard, FilterWand) |
 | Mannequin presence | 2 | Present, Absent |
@@ -97,7 +97,7 @@ The standard analysis range is 4.1 L min⁻¹ to 5.6 L min⁻¹. A configuration
 
 ### 2.2.4 Mannequin
 
-A human-analog mannequin [PLACEHOLDER: material, approximate size and mass, posture, and placement within the shower enclosure] was present for selected configurations to evaluate the influence of a body analog on aerosol generation and transport. The mannequin was added and removed eight times across the campaign (Table 2-2).
+A human-analog mannequin [PLACEHOLDER: material, approximate size and mass, posture, and placement within the shower enclosure] was present for selected configurations to evaluate the influence of a body analog on aerosol generation and transport. The mannequin was added six times and removed six times across the campaign (Table 2-2).
 
 ### 2.2.5 Door and Fan Configurations
 
@@ -197,9 +197,9 @@ The shower solenoid valve, bathroom exhaust fan, CO₂ tracer gas injection valv
 
 ### 2.3.2 Twice-Daily Test Cycle
 
-Shower events ran twice per day, at 03:00 and 15:00 local time. Event selection in `scripts/moduair_event_peak_times.py` gates shower ON transitions to within ±5 minutes of 03:00 or 15:00 for exactly this reason: off-hour ON transitions are water temperature verification runs, not analysis events. The twelve-hour spacing let the room return to near-ambient conditions before the next event.
+Shower events ran twice per day, at 03:00 and 15:00 EDT: 174 and 171 of the 352 numbered events. From 2026-01-15 to 2026-01-21 the protocol ran four times per day, adding 09:00 and 21:00 (7 numbered events). Event selection in `scripts/moduair_event_peak_times.py` gates shower ON transitions to within ±5 minutes of 03:00 or 15:00 for exactly this reason: off-hour ON transitions are water temperature verification runs, not analysis events. The twelve-hour spacing let the room return to near-ambient conditions before the next event.
 
-[CHECK: the draft report states that the protocol ran at 02:00 and 14:00. The repository uses 03:00 and 15:00, and the predefined event exclusions in `src/event_manager.py` are timestamped at 15:00. The campaign crossed the 2026-03-08 daylight saving transition, and 2026-03-08 00:00 to 2026-03-10 00:00 is an excluded range for instrument data misalignment. Confirm whether the clock time changed at the DST transition or whether one of the two documents is simply wrong.]
+[CHECK: the V2 draft states that the protocol ran at 02:00 and 14:00. The shower and CO₂ logs record every analysis event at 03:00 or 15:00 in EDT (the `datetime_EDT` column) for the whole campaign, so 02:00 and 14:00 is the same instant in EST and matches local clock time only before the 2026-03-08 daylight saving change. Confirm which clock the report should state.]
 
 The cycle below is given as minutes relative to shower onset:
 
@@ -217,9 +217,16 @@ The cycle below is given as minutes relative to shower onset:
 
 The injection raised the bedroom CO₂ concentration to roughly 1500 ppm to 2000 ppm.
 
-**Injection duration changed during the campaign.** The initial protocol injected for 4 minutes. From 2026-01-22 the duration was extended to 6 minutes to raise the initial bedroom concentration and improve the signal-to-noise ratio of the decay fit.
+**Injection duration changed during the campaign.** The initial protocol injected for 4 minutes. From 2026-01-22 the duration was extended to 6 minutes to raise the initial bedroom concentration and improve the signal-to-noise ratio of the decay fit. The injection log (`CO2_log_file.csv`, as matched in `event_log.csv`) shows the start moving earlier and the end staying at :44:
 
-[CHECK: two readings of the change are in circulation and they disagree about which end of the injection moved. The docstring of `scripts/co2_decay_analysis.py` describes injection from :40 to :44 past the hour with the mixing fan running to :45, which is the 4-minute protocol. The draft report describes a 6-minute injection starting 22 minutes before the shower, which ends at :44 and is consistent with the same :45 fan stop, implying the start moved earlier from :40 to :38. An earlier revision of this document instead recorded the end moving later, from :44 to :46. Confirm against the CO₂ injection log (`CO2_log_file.csv`) which end moved, then correct `scripts/co2_decay_analysis.py`, which still documents only the 4-minute protocol.]
+| Injection (minutes past the hour) | Events | Dates |
+|---|---|---|
+| :40 to :44 (4 min) | 20 | 2026-01-15 to 2026-01-21 |
+| :38 to :44 (6 min) | 306 | 2026-01-22 to 2026-07-16 |
+| :40 to :46 (6 min) | 17 | 2026-03-08, 2026-03-28 to 04-07, 2026-05-26 to 05-29 |
+| :43 to :49 (6 min) | 9 | 15:00 events, 2026-03-02 to 03-10 |
+
+[CHECK: the docstring of `scripts/co2_decay_analysis.py` still describes only the 4-minute :40 to :44 protocol. The :40 to :46 and :43 to :49 periods are not explained by any configuration change in `src/event_manager.py`; confirm whether they were intended.]
 
 The 10-minute shower duration is longer than the 5 min to 8 min typical of reported shower events but falls inside the reported distribution. Duration was enforced by the control system; any event measuring outside 9 min 55 s to 10 min 5 s is treated as a water temperature verification or control-system test and excluded (Section 3.2.4).
 
@@ -310,7 +317,7 @@ Data were acquired at native cadence, retrieved from the QuantAQ cloud API, and 
 | 10 | 6.5 | 8.0 | Coarse (bins 7 to 11) |
 | 11 | 8.0 | 10.0 | Coarse (bins 7 to 11) |
 
-Bin 2 (0.66 µm to 1.0 µm) is the bin used for illustrative figures in the draft report. Bins above 4.0 µm carry too few valid data for a penetration factor across most events.
+Bin 2 (0.66 µm to 1.0 µm) is the bin used for illustrative figures in the draft report. In the 2026-12-15 run the 4.0 µm to 5.2 µm bin has a valid p and β fit for 13 to 14 of 50 events, the 5.2 µm to 6.5 µm bin for 1, and the two larger bins for none.
 
 ### 2.5.2 Carbon Dioxide, Temperature, and Relative Humidity (Aranet4 PRO)
 
@@ -318,16 +325,16 @@ CO₂ concentration, air temperature, and relative humidity were measured at fou
 
 | Designation | Location (north, west, vertical, m) | Purpose |
 |---|---|---|
-| Aranet4 Bedroom | 1.6, 0.5, 0.6 | Primary CO₂ decay tracer zone |
-| Aranet4 Bathroom | 5.6, 3.0, 1.5 | Spatial context; not used in λ |
+| Aranet4 Bedroom | 1.6, 0.5, 0.6 | CO₂ decay, bedroom part of the zone |
+| Aranet4 Bathroom | 5.6, 3.0, 1.5 | CO₂ decay, bathroom part of the zone (from 2026-12-14) |
 | Aranet4 Entry | Building entry, just outside the bedroom entrance door | Background CO₂ reference for the decay model |
 | Aranet4 Outside | Approximately 5 m from the north exterior wall, 1.5 m above grade | Outdoor CO₂ and ambient reference |
 
 [CHECK: the bathroom Aranet4 coordinates above are read from the draft report as (5.6 north, 3.0 west, 1.5 vertical), but the bathroom is west of the bedroom and the report's own monitor tables put bathroom instruments at a west coordinate near 5.6 m. The north and west values may be transposed. Confirm against the floor plan.]
 
-Each sensor uses a non-dispersive infrared detector for CO₂, with a manufacturer-stated accuracy of ±50 ppm ±3 % of reading, and capacitive sensors for temperature and RH. Data were recorded at 1-minute intervals and exported from the Aranet PRO base station as Excel files.
+Each sensor uses a non-dispersive infrared detector for CO₂, with a manufacturer-stated accuracy of ±50 ppm ±3 % of reading, and capacitive sensors for temperature and RH. Data were recorded at 1-minute intervals and exported from the Aranet PRO base station as Excel files through March 2026 and as CSV files from 2026-03-27.
 
-The Bathroom Aranet4 was installed in March 2026. For events before that, Bathroom #1 conditions are characterized from the co-located HOBO UX100 and Vaisala sensors (Sections 2.5.3 and 2.5.4). [PLACEHOLDER: confirm the exact installation date of the Bathroom Aranet4 so that events can be split cleanly on it.]
+The Bathroom Aranet4 record starts 2026-02-26 21:15. For events before that, Bathroom #1 conditions are characterized from the co-located HOBO UX100 and Vaisala sensors (Sections 2.5.3 and 2.5.4), and the CO₂ zone falls back to the bedroom monitor alone (Section 3.3.4). The bathroom record has 13 gaps longer than 12 h, from 12 h to 8.5 d, most starting at a data export; the longest are 2026-03-27 to 04-04 and 2026-06-11 to 06-18. The Bedroom record covers the whole campaign; the Entry and Outside records start 2026-01-06.
 
 ### 2.5.3 Temperature and Relative Humidity (HOBO UX100 Data Loggers)
 
@@ -400,7 +407,7 @@ HOBO UX100 loggers were factory calibrated by Onset before deployment. The offse
 
 Vaisala HMP155 probes were factory calibrated on 2023-05-11, with records on file. HMP45A calibration dates are outstanding. Transfer functions for both series are applied from the manufacturer documentation using the per-sensor coefficients in the DAQ channel map.
 
-Aranet4 PRO sensors carry a manufacturer CO₂ accuracy of ±50 ppm ±3 % of reading. At the 1500 ppm to 2000 ppm peak bedroom concentrations produced by the injection protocol, that is approximately ±95 ppm to ±110 ppm. No field zero or span check was performed. [PLACEHOLDER: confirm whether any co-location check of the four Aranet4 sensors was performed, and whether the CO₂ injection mass flow was ever verified.]
+Aranet4 PRO sensors carry a manufacturer CO₂ accuracy of ±50 ppm ±3 % of reading. At the 1500 ppm to 2000 ppm peak bedroom concentrations produced by the injection protocol, that is approximately ±95 ppm to ±110 ppm. No field zero or span check was performed. The quiet period before each injection serves as an in-situ comparison: averaged over shower_on − 60 min to − 45 min, the Bathroom monitor read 82 ppm above the Bedroom monitor (median over 160 events, SD 35 ppm), and 110 ppm above it from 2026-06-03 on (48 events, SD 19 ppm). The CO₂ zone corrects this offset per event (Section 3.3.4). [PLACEHOLDER: confirm whether any co-location check of the four Aranet4 sensors was performed, and whether the CO₂ injection mass flow was ever verified.]
 
 **MODULAIR-PM MOD-PM-00195 campaign correction.** When the fleet was installed in June 2026, the historical MOD-PM-00195 record was found to be biased. MOD-PM-00813 was placed alongside it at the Bed position so a co-located correlation could be built, and an orthogonal-distance (Deming) regression is fit per bin with 195 on the x-axis and 813 on the y-axis. The fit maps a measured 195 value to its 813-equivalent. Deming rather than ordinary least squares is used because both instruments are the same model and carry comparable measurement error, so equal x and y error variance is assumed (delta = 1). Per-bin slope, intercept, and standard errors are written by `scripts/moduair_correction_factor.py`; the script fits and reports only and does not modify the historical record. The analysis procedure is in Section 3.4.2.
 
@@ -416,8 +423,9 @@ The test configuration, the instrument suite, and the room itself all changed du
 |---|---|---|
 | 2026-01-14 | Campaign begins. One bedroom PM monitor (MOD-PM-00195) and one outdoor monitor (MOD-PM-00785) | Room uniformity cannot be assessed from measurement before 2026-06-04 |
 | 2026-01-15 15:00 | Software experiment start cutoff (`EXPERIMENT_START_DATE`) | Shower events before this are not registered |
-| 2026-01-22 | CO₂ injection duration extended from 4 min to 6 min | Higher initial bedroom CO₂; better decay signal-to-noise after this date. See the CHECK in Section 2.3.2 on which end of the injection moved |
-| 2026-03 (day outstanding) | Bathroom Aranet4 installed | Bathroom CO₂, temperature, and RH available only after this date |
+| 2026-01-15 to 2026-01-21 | Showers at 03:00, 09:00, 15:00, and 21:00 | Four events per day in the first week; twice daily after |
+| 2026-01-22 | CO₂ injection extended from 4 min to 6 min, start moved from :40 to :38 | Higher initial bedroom CO₂; better decay signal-to-noise after this date (Section 2.3.2) |
+| 2026-02-26 21:15 | Bathroom Aranet4 record begins | Bathroom CO₂, temperature, and RH available only after this date; earlier events use the bedroom CO₂ alone |
 | 2026-03-08 to 2026-03-10 | Daylight saving transition; instrument data misalignment and elevated bedroom RH of uncertain origin | Excluded date range |
 | 2026-03-14 to 2026-03-15 12:00 | CO₂ injection system failure | Excluded date range |
 | 2026-05-11 to 2026-05-15 10:00 | CO₂ injection system failure | Excluded date range |
@@ -433,4 +441,4 @@ Two of these deserve emphasis because they cut across the whole dataset.
 
 **The flooring work on 2026-05-13 and 2026-05-21 changed the interior surfaces of both test rooms partway through the campaign.** Only the two shower events on those days are excluded. The aerosol loss rate βloss is a surface deposition term, so a change in floor material and area is a plausible step change in βloss between the pre- and post-flooring periods. [CHECK: no analysis in this repository splits events on the flooring dates. Confirm whether βloss should be tested for a step change across 2026-05-13 and 2026-05-21 before results are pooled across the full campaign.]
 
-**The single-monitor period (2026-01-14 to 2026-06-03) covers most of the events, and the fleet period (2026-06-04 to 2026-07-16) covers the room uniformity evidence.** Every conclusion about room-average concentration for the single-monitor period rests on a correction derived from the fleet period and transferred backwards. Section 3.4.3 describes the transfer and its limits.
+**The single-monitor period (2026-01-14 to 2026-06-03) covers most of the events, and the fleet period (2026-06-04 to 2026-07-16) covers the room uniformity evidence.** The V2 draft computes emission rates only for the fleet period and reports the cumulative inhaled count at the Bed 1 position for the single-monitor period. The backward transfer of a fleet-derived correction (Section 3.4.3) remains in the code for `--all-events` runs but no longer feeds the report.
