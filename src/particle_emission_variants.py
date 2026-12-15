@@ -489,6 +489,9 @@ def analyze_event_all_bins(
     shower_on = event["shower_on"]
     fitter = _make_fitter(event, fit_window_mode)
     results["fit_window_mode"] = fit_window_mode
+    # Carried through so single-monitor lambda events stay flagged in the output
+    monitors = event.get("co2_monitors", "")
+    results["co2_monitors"] = "" if pd.isna(monitors) else monitors
 
     pre_cutover = pd.notna(shower_on) and shower_on < ROOM_CUTOVER
 

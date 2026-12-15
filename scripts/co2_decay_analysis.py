@@ -15,9 +15,15 @@ distribute the tracer uniformly. The shower starts at the top of the hour (:00),
 and the 2-hour decay window begins 10 minutes after shower_on (:10) to allow
 the injection mixing transient to settle. CO2 is measured at 1-minute intervals
 by Aranet4 sensors at all four deployed locations — Bedroom (tracer zone),
-Bathroom (context only), Entry (intermediate zone), and Mh Outside (outdoor
-reference). Bathroom CO2 is included on event plots for spatial context but
-is not used in λ calculations.
+Bathroom, Entry (intermediate zone), and Mh Outside (outdoor reference).
+
+Default zone (--co2-zone bed_bath, from 2026-12-14): the bedroom and bathroom
+are one zone. The bathroom series is shifted by the bedroom minus bathroom
+average over shower_on - 60 to - 45 min, the two are volume-weighted
+(36.11 and 16.88 m³), and λ is fitted 1 h to 2 h after shower off. Events
+with only one working monitor use that monitor and are flagged in the
+co2_monitors column. See src/co2_zone.py. The earlier bedroom-only fit from
+shower_on + 10 min for 2 h is kept as --co2-zone bedroom.
 
 Key Metrics Calculated:
     - λ (air-change rate): Rate of air exchange with outdoors (h⁻¹)
@@ -91,6 +97,12 @@ Applications:
 Author: Nathan Lima
 Institution: National Institute of Standards and Technology (NIST)
 Date: 2026
+
+Update log:
+    2026-12-14  Added the bed_bath CO2 zone (default) with the bathroom
+        offset, volume weighting, the 1 h to 2 h after shower off window,
+        and the co2_zone, co2_monitors, and bath_offset_ppm output columns.
+        --entry-stop applies to the bedroom zone only.
 """
 
 import sys
@@ -135,6 +147,12 @@ from src.event_manager import (  # noqa: E402
     is_event_excluded,
     sort_config_keys_by_water_temp,
 )
+from src.co2_zone import (  # noqa: E402
+    BASELINE_END_BEFORE_SHOWER_MIN,
+    BASELINE_START_BEFORE_SHOWER_MIN,
+    build_zone_co2,
+    zone_decay_window,
+)
 from src.event_matching import match_co2_to_shower_event  # noqa: E402
 from src.plot_utils import (  # noqa: E402
     plot_co2_decay_event_analytical,
@@ -149,7 +167,14 @@ from src.plot_utils import (  # noqa: E402
 DEFAULT_ALPHA = 0.5  # Fraction from outside
 DEFAULT_BETA = 0.5  # Fraction from entry zone (α + β = 1)
 
-# Analysis timing parameters (minutes)
+# CO2 zone for the lambda fit: "bed_bath" (default) is the offset-corrected,
+# volume-weighted bedroom + bathroom zone fitted 1 h to 2 h after shower off
+# (src/co2_zone.py); "bedroom" is the earlier bedroom-only fit from
+# shower_on + 10 min for 2 h
+CO2_ZONE_MODES = ("bed_bath", "bedroom")
+DEFAULT_CO2_ZONE = "bed_bath"
+
+# Bedroom-only timing parameters
 DECAY_START_AFTER_SHOWER_ON_MIN = 10  # Start decay 10 min after shower_on
 DECAY_DURATION_HOURS = 2  # Default decay analysis duration (hours)
 
@@ -497,7 +522,25 @@ def identify_injection_events(co2_log: pd.DataFrame) -> List[Dict]:
     return events
 
 
-def get_events_from_registry(output_dir: Path) -> tuple:
+def _decay_window(shower_on, shower_off, co2_zone: str) -> tuple:
+    """
+    Return (decay_start, decay_end, duration_hours) for one event.
+
+    The "bed_bath" zone fits 1 h to 2 h after shower off; the "bedroom" zone
+    fits from shower_on + 10 min for 2 h. Missing times give (None, None, nan).
+    """
+    if co2_zone == "bed_bath":
+        if shower_off is None or pd.isna(shower_off):
+            return None, None, np.nan
+        start, end = zone_decay_window(shower_off)
+        return start, end, (end - start).total_seconds() / 3600.0
+    if shower_on is None or pd.isna(shower_on):
+        return None, None, np.nan
+    start = shower_on + timedelta(minutes=DECAY_START_AFTER_SHOWER_ON_MIN)
+    return start, start + timedelta(hours=DECAY_DURATION_HOURS), DECAY_DURATION_HOURS
+
+
+def get_events_from_registry(output_dir: Path, co2_zone: str = DEFAULT_CO2_ZONE) -> tuple:
     """
     Try to load CO2 events from the unified event registry.
 
@@ -506,6 +549,7 @@ def get_events_from_registry(output_dir: Path) -> tuple:
 
     Parameters:
         output_dir: Output directory where registry is stored
+        co2_zone: "bed_bath" or "bedroom"; sets the decay window
 
     Returns:
         Tuple of (events_list, used_registry: bool)
@@ -529,18 +573,19 @@ def get_events_from_registry(output_dir: Path) -> tuple:
             if pd.isna(row.get("co2_injection_start")):
                 continue
 
-            # Compute decay_start as shower_on + DECAY_START_AFTER_SHOWER_ON_MIN
             shower_on_val = row.get("shower_on")
             shower_on_dt = (
                 pd.to_datetime(shower_on_val, errors="coerce") if pd.notna(shower_on_val) else None
             )
-            if shower_on_dt is not None and not pd.isnull(shower_on_dt):
-                decay_start = shower_on_dt + timedelta(minutes=DECAY_START_AFTER_SHOWER_ON_MIN)
-                decay_end = decay_start + timedelta(hours=DECAY_DURATION_HOURS)
-            else:
-                decay_start = None
-                decay_end = None
-            decay_duration = DECAY_DURATION_HOURS
+            shower_off_val = row.get("shower_off", pd.NaT)
+            shower_off_dt = (
+                pd.to_datetime(shower_off_val, errors="coerce")
+                if pd.notna(shower_off_val)
+                else None
+            )
+            decay_start, decay_end, decay_duration = _decay_window(
+                shower_on_dt, shower_off_dt, co2_zone
+            )
 
             events.append(
                 {
@@ -552,9 +597,7 @@ def get_events_from_registry(output_dir: Path) -> tuple:
                     "mannequin": row.get("mannequin", False),
                     "time_of_day": row.get("time_of_day", ""),
                     "shower_on": shower_on_dt,
-                    "shower_off": pd.to_datetime(row.get("shower_off", pd.NaT), errors="coerce")
-                    if pd.notna(row.get("shower_off", pd.NaT))
-                    else None,
+                    "shower_off": shower_off_dt,
                     "injection_start": pd.to_datetime(row["co2_injection_start"], errors="coerce")
                     if pd.notna(row["co2_injection_start"])
                     else None,
@@ -1076,6 +1119,7 @@ def run_co2_decay_analysis(
     generate_plots: bool = True,
     apply_sig_figs: bool = True,
     entry_stop: bool = False,
+    co2_zone: str = DEFAULT_CO2_ZONE,
 ) -> pd.DataFrame:
     """
     Run the complete CO2 decay analysis.
@@ -1093,18 +1137,33 @@ def run_co2_decay_analysis(
             first point where C_bedroom ≤ C_entry + 50 ppm, falling back to outside
             concentration if entry data is missing, stopping once the remaining
             decay signal above background is too small to be reliable, instead of
-            using the fixed 2-hour window.
+            using the fixed 2-hour window. Applies to the "bedroom" zone only.
+        co2_zone (str): "bed_bath" (default) fits the offset-corrected,
+            volume-weighted bedroom + bathroom zone 1 h to 2 h after shower
+            off; "bedroom" fits the bedroom alone from shower_on + 10 min.
 
     Returns:
         pd.DataFrame: DataFrame with analysis results for all injection events
     """
+    if co2_zone not in CO2_ZONE_MODES:
+        raise ValueError(f"co2_zone must be one of {CO2_ZONE_MODES}, got {co2_zone!r}")
     sf.set_enabled(apply_sig_figs)
     print("=" * 60)
     print("CO2 Decay & Air-Change Rate (λ) Analysis")
     print("Analytical Method (Linear Regression)")
     print("=" * 60)
     print(f"Parameters: α={alpha}, β={beta}")
-    if entry_stop:
+    if co2_zone == "bed_bath":
+        if entry_stop:
+            print("Entry-stop ignored: the bed_bath zone uses a fixed 1 h window")
+            entry_stop = False
+        print(
+            "CO2 zone: bedroom + bathroom, volume-weighted; bathroom offset to the "
+            f"bedroom over shower_on - {BASELINE_START_BEFORE_SHOWER_MIN} to "
+            f"- {BASELINE_END_BEFORE_SHOWER_MIN} min"
+        )
+        print("Decay window: 1 h to 2 h after shower_off")
+    elif entry_stop:
         print(
             f"Decay window: shower_on + {DECAY_START_AFTER_SHOWER_ON_MIN} min → "
             f"entry-stop mode (truncated when C_bedroom ≤ C_entry + 50 ppm, fallback to outside)"
@@ -1125,7 +1184,7 @@ def run_co2_decay_analysis(
     co2_data = load_and_merge_co2_data()
 
     # Try to load events from unified registry first (for consistent numbering)
-    events, used_registry = get_events_from_registry(output_dir)
+    events, used_registry = get_events_from_registry(output_dir, co2_zone)
 
     if used_registry:
         print("  Using unified event registry for consistent event numbering")
@@ -1169,12 +1228,12 @@ def run_co2_decay_analysis(
                 shower_on = shower_event.get("shower_on")
                 if shower_on is not None:
                     event["shower_on"] = shower_on
-                    event["decay_start"] = shower_on + timedelta(
-                        minutes=DECAY_START_AFTER_SHOWER_ON_MIN
-                    )
-                    event["decay_end"] = event["decay_start"] + timedelta(
-                        hours=DECAY_DURATION_HOURS
-                    )
+                    event["shower_off"] = shower_event.get("shower_off")
+                    (
+                        event["decay_start"],
+                        event["decay_end"],
+                        event["decay_duration_hours"],
+                    ) = _decay_window(shower_on, event["shower_off"], co2_zone)
             else:
                 # Fallback: generate test name based on CO2 injection time
                 expected_shower_time = injection_time + timedelta(minutes=20)
@@ -1285,6 +1344,9 @@ def run_co2_decay_analysis(
                 "lambda_entry_std": np.nan,
                 "lambda_entry_r_squared": np.nan,
                 "lambda_entry_n_points": 0,
+                "co2_zone": co2_zone,
+                "co2_monitors": "",
+                "bath_offset_ppm": np.nan,
                 "skip_reason": f"Excluded: {exclusion_reason}",
             }
             results.append(result)
@@ -1332,7 +1394,28 @@ def run_co2_decay_analysis(
                 dur = event["decay_duration_hours"]
                 print(f"    Entry-stop: decay window shortened to {dur:.2f} h")
 
-        result = analyze_injection_event(co2_data, event, alpha, beta)
+        # The zone frame stores the fitted concentration in C_bedroom so the
+        # fit and plot functions work unchanged
+        event_co2 = co2_data
+        zone_label = "Bedroom"
+        monitors = ""
+        offset = np.nan
+        if co2_zone == "bed_bath":
+            event_co2, monitors, offset = build_zone_co2(
+                co2_data, event["shower_on"], event["decay_start"], event["decay_end"]
+            )
+            zone_label = {
+                "both": "Bedroom + bathroom",
+                "bedroom_only": "Bedroom (no bathroom data)",
+                "bathroom_only": "Bathroom (no bedroom data)",
+            }.get(monitors, "Bedroom")
+            offset_txt = f"{offset:.0f} ppm" if np.isfinite(offset) else "n/a"
+            print(f"    CO2 monitors: {monitors}, bathroom offset {offset_txt}")
+
+        result = analyze_injection_event(event_co2, event, alpha, beta)
+        result["co2_zone"] = co2_zone
+        result["co2_monitors"] = monitors
+        result["bath_offset_ppm"] = offset
         result["test_name"] = test_name  # Add test_name to result
         result["config_key"] = config_key  # Add configuration key for grouping
         result["water_temp"] = water_temp
@@ -1358,7 +1441,7 @@ def run_co2_decay_analysis(
                 co2_decay_dir.mkdir(parents=True, exist_ok=True)
                 plot_path = co2_decay_dir / f"event_{event_num:02d}-{formatted_name}_co2_decay.png"
                 plot_co2_decay_event_analytical(
-                    co2_data=co2_data,
+                    co2_data=event_co2,
                     event=event,
                     result=result,
                     output_path=plot_path,
@@ -1366,6 +1449,7 @@ def run_co2_decay_analysis(
                     test_name=test_name,
                     alpha=alpha,
                     beta=beta,
+                    zone_label=zone_label,
                 )
         else:
             skip_reason = result.get("skip_reason", "Unknown reason")
@@ -1428,6 +1512,7 @@ def run_co2_decay_analysis(
 
     # Save detailed summary - one row per configuration
     summary_rows = []
+    decay_hours = 1.0 if co2_zone == "bed_bath" else DECAY_DURATION_HOURS
 
     # Get unique configurations (sorted by water temperature: coldest to hottest)
     if "config_key" in results_df.columns:
@@ -1467,9 +1552,10 @@ def run_co2_decay_analysis(
             "fan_status": fan_status,
             "analysis_date": datetime.now().isoformat(),
             "method": "analytical_linear_regression",
+            "co2_zone": co2_zone,
             "alpha": alpha,
             "beta": beta,
-            "decay_duration (h)": DECAY_DURATION_HOURS,
+            "decay_duration (h)": decay_hours,
             "rolling_window (min)": ROLLING_WINDOW_MIN,
             "n_events": len(config_df),
             "n_valid_events": int(config_df["lambda_average_mean"].notna().sum()),
@@ -1505,9 +1591,10 @@ def run_co2_decay_analysis(
             "fan_status": "",
             "analysis_date": datetime.now().isoformat(),
             "method": "analytical_linear_regression",
+            "co2_zone": co2_zone,
             "alpha": alpha,
             "beta": beta,
-            "decay_duration (h)": DECAY_DURATION_HOURS,
+            "decay_duration (h)": decay_hours,
             "rolling_window (min)": ROLLING_WINDOW_MIN,
             "n_events": len(results_df),
             "n_valid_events": int(results_df["lambda_average_mean"].notna().sum()),
@@ -1601,7 +1688,17 @@ def main():
             "bedroom CO2 has decayed to within 50 ppm above the entry concentration "
             "(C_bedroom ≤ C_entry + 50). If entry data is missing, outside concentration "
             "is used as fallback. Stops the fit once the remaining decay signal above "
-            "background is too small to be reliable."
+            "background is too small to be reliable. Bedroom zone only."
+        ),
+    )
+    parser.add_argument(
+        "--co2-zone",
+        choices=CO2_ZONE_MODES,
+        default=DEFAULT_CO2_ZONE,
+        help=(
+            "bed_bath (default): offset-corrected, volume-weighted bedroom + bathroom "
+            "CO2, fitted 1 h to 2 h after shower off; bedroom: bedroom CO2 only, "
+            "fitted from shower_on + 10 min for 2 h"
         ),
     )
 
@@ -1625,6 +1722,7 @@ def main():
         generate_plots=not args.no_plot,
         apply_sig_figs=not args.no_sig_figs,
         entry_stop=args.entry_stop,
+        co2_zone=args.co2_zone,
     )
 
 

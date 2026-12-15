@@ -732,6 +732,7 @@ def save_event_registry(
         lambda_entry_mean = np.nan
         lambda_entry_std = np.nan
         lambda_entry_r_squared = np.nan
+        co2_monitors = ""
         co2_skip_reason = ""
 
         if co2_event is not None and not co2_results_df.empty:
@@ -777,6 +778,10 @@ def save_event_registry(
                         lambda_entry_std = result_row["lambda_entry_std (h-1)"]
                     if "lambda_entry_r_squared" in result_row:
                         lambda_entry_r_squared = result_row["lambda_entry_r_squared"]
+                    # Which CO2 monitors fed the bed_bath zone; one monitor is flagged
+                    raw_monitors = result_row.get("co2_monitors", "")
+                    if raw_monitors and not pd.isna(raw_monitors):
+                        co2_monitors = str(raw_monitors)
                     # Read CO2 analysis skip reason (data-quality failures not already
                     # captured as formal exclusions)
                     raw_skip = result_row.get("skip_reason", "")
@@ -821,6 +826,7 @@ def save_event_registry(
             "lambda_entry_mean": lambda_entry_mean,
             "lambda_entry_std": lambda_entry_std,
             "lambda_entry_r_squared": lambda_entry_r_squared,
+            "co2_monitors": co2_monitors,
             "is_excluded": is_excluded,
             "exclusion_reason": exclusion_reason or "",
             "co2_skip_reason": co2_skip_reason,

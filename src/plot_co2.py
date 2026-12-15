@@ -317,6 +317,7 @@ def plot_co2_decay_event_analytical(
     test_name: Optional[str] = None,
     alpha: float = 0.5,
     beta: float = 0.5,
+    zone_label: str = "Bedroom",
 ) -> Optional[Figure]:
     """
     Plot CO2 decay with analytical linear regression fit (two-panel figure).
@@ -335,6 +336,8 @@ def plot_co2_decay_event_analytical(
         test_name: Test name for title (e.g., "0114_HW_Morning_R01")
         alpha: Fraction of infiltration from outside
         beta: Fraction of infiltration from entry zone
+        zone_label: Legend label for the C_bedroom series, which holds the
+            bedroom + bathroom zone concentration in the bed_bath mode
 
     Returns:
         Matplotlib figure object or None if no data
@@ -369,7 +372,7 @@ def plot_co2_decay_event_analytical(
         plot_data["C_bedroom"],
         color=COLORS["bedroom"],
         linewidth=LINE_WIDTH_DATA,
-        label="Bedroom",
+        label=zone_label,
     )
     ax1.plot(
         plot_data["datetime"],

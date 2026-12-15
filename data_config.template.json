@@ -39,7 +39,7 @@
     "Aranet4": {
       "base_path": "CO2",
       "file_template": "{location}_{export_timestamp}_{type}.xlsx",
-      "file_pattern": ["*_all.xlsx", "*_week.xlsx"],
+      "file_pattern": ["*_all.xlsx", "*_week.xlsx", "*_all.csv", "*_week.csv"],
       "has_year_subdirs": false,
       "description": "Aranet4 PRO - Indoor Air Quality Sensor",
       "manufacturer": "SAF Tehnika",
@@ -49,19 +49,26 @@
       "locations": {
         "Bedroom": {
           "description": "Aranet4 sensor in bedroom",
-          "file_pattern": ["Bedroom_*_all.xlsx", "Bedroom_*_week.xlsx"]
+          "file_pattern": ["Bedroom_*_all.xlsx", "Bedroom_*_week.xlsx", "Bedroom_*_all.csv", "Bedroom_*_week.csv"]
+        },
+        "Bathroom": {
+          "description": "Aranet4 sensor in bathroom",
+          "file_pattern": ["Bathroom_*_all.xlsx", "Bathroom_*_week.xlsx", "Bathroom_*_all.csv", "Bathroom_*_week.csv"]
         },
         "Entry": {
           "description": "Aranet4 sensor at entry",
-          "file_pattern": ["Entry_*_all.xlsx", "Entry_*_week.xlsx"]
+          "file_pattern": ["Entry_*_all.xlsx", "Entry_*_week.xlsx", "Entry_*_all.csv", "Entry_*_week.csv"]
         },
         "Mh Outside": {
           "description": "Aranet4 sensor outside manufactured home",
-          "file_pattern": ["Mh Outside_*_all.xlsx", "Mh Outside_*_week.xlsx"]
+          "file_pattern": ["Mh Outside_*_all.xlsx", "Mh Outside_*_week.xlsx", "Mh Outside_*_all.csv", "Mh Outside_*_week.csv"]
         }
       },
       "datetime_columns": ["Time(DD/MM/YYYY h:mm:ss A)"],
       "variables": ["Carbon dioxide(ppm)", "Temperature(°C)", "Relative humidity(%)", "Atmospheric pressure(hPa)"],
+      "notes": [
+        "Exports through 2026-03 are .xlsx; from 2026-03-27 they are .csv. Both are loaded."
+      ],
       "status": "ACTIVE"
     },
 

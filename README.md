@@ -268,7 +268,7 @@ Each step's output is logged to `output/logs/<script_name>.log`. Or run steps in
 
 4. **CO2 Analysis**: Determine air change rates (λ) from CO2 decay
    ```bash
-   python scripts/co2_decay_analysis.py [--alpha FLOAT] [--beta FLOAT] [--output-dir DIR] [--no-plot] [--no-sig-figs] [--entry-stop]
+   python scripts/co2_decay_analysis.py [--alpha FLOAT] [--beta FLOAT] [--output-dir DIR] [--no-plot] [--no-sig-figs] [--entry-stop] [--co2-zone {bed_bath,bedroom}]
    ```
    | Flag | Description |
    |------|-------------|
@@ -277,9 +277,10 @@ Each step's output is logged to `output/logs/<script_name>.log`. Or run steps in
    | `--output-dir DIR` | Output directory (default: `data_root/output`) |
    | `--no-plot` | Disable plot generation |
    | `--no-sig-figs` | Disable significant figure rounding (default: 3 sig figs for files, 2 for figures) |
-   | `--entry-stop` | Truncate the decay window at the first point where C_bedroom ≤ C_entry + 50 ppm (falls back to C_outside if entry data is missing) — stops the fit once the remaining decay signal above background is too small to be reliable |
+   | `--entry-stop` | Truncate the decay window at the first point where C_bedroom ≤ C_entry + 50 ppm (falls back to C_outside if entry data is missing) — stops the fit once the remaining decay signal above background is too small to be reliable. Bedroom zone only. |
+   | `--co2-zone` | `bed_bath` (default): bathroom CO2 shifted to the bedroom over shower_on − 60 to − 45 min, volume-weighted with the bedroom (36.11 and 16.88 m³), fitted 1 h to 2 h after shower off; events with one working monitor use it alone and are flagged in `co2_monitors`. `bedroom`: bedroom CO2 only, fitted from shower_on + 10 min for 2 h. See `src/co2_zone.py`. |
 
-   `run_analysis_workflow.py` always runs this step with `--entry-stop`. Fits with
+   `run_analysis_workflow.py` runs this step with `--entry-stop`, which the default `bed_bath` zone ignores. Fits with
    R² below `MIN_R_SQUARED` (0.75) are rejected (λ set to NaN); this also drives
    the "Lambda R² less than 0.75" PM-exclusion check in `event_registry.py`.
 

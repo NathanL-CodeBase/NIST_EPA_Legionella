@@ -424,6 +424,7 @@ def get_events_from_registry(output_dir: Path) -> tuple:
                     "shower_duration_min": row.get("shower_duration_min", 0),
                     "lambda_outside_mean": row.get("lambda_outside_mean", np.nan),
                     "lambda_entry_mean": row.get("lambda_entry_mean", np.nan),
+                    "co2_monitors": row.get("co2_monitors", ""),
                     "co2_event_idx": None,  # Not needed when using registry
                     "deposition_start": pd.to_datetime(
                         row.get("deposition_start"), errors="coerce"
