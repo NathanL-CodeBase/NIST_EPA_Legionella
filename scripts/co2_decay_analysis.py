@@ -9,13 +9,14 @@ air-change rate (λ) for the EPA Legionella study manufactured home test
 facility. The analysis uses an analytical approach with linear regression
 to solve the mass balance equation for ventilation rate.
 
-Each test follows a fixed protocol: CO2 gas is injected into the bedroom from
-:40 to :44 minutes after the hour, with a mixing fan running until :45 to
-distribute the tracer uniformly. The shower starts at the top of the hour (:00),
-and the 2-hour decay window begins 10 minutes after shower_on (:10) to allow
-the injection mixing transient to settle. CO2 is measured at 1-minute intervals
-by Aranet4 sensors at all four deployed locations — Bedroom (tracer zone),
-Bathroom, Entry (intermediate zone), and Mh Outside (outdoor reference).
+Each test follows a fixed protocol: the mixing fan starts 30 min before the
+shower, CO2 is injected into the bedroom from :38 to :44 (from 2026-01-22;
+:40 to :44 before that), and the fan stops at :45. The shower starts at the
+top of the hour (:00) and runs 10 min. CO2 is measured by Aranet4 sensors at
+four locations: Bedroom (2-min interval), Bathroom (1-min interval), Entry,
+and Mh Outside (2-min interval each). The 17 events with no logged injection
+use a synthetic record (shower_on - 20 min, 6 min) from event_registry.py,
+and their CO2 decay is fitted from the measured Aranet4 data like any other.
 
 Default zone (--co2-zone bed_bath, from 2026-12-14): the bedroom and bathroom
 are one zone. The bathroom series is shifted by the bedroom minus bathroom
@@ -35,9 +36,10 @@ Key Metrics Calculated:
 
 Analysis Features:
     - Merges data from all four Aranet4 sensor locations: Bedroom, Bathroom, Entry,
-      and Outside (Bathroom used for plotting context only, not λ calculations)
-    - 6-minute rolling average applied to reduce sensor noise
-    - Fixed 2-hour decay analysis window starting 10 minutes after shower_on
+      and Outside (Bathroom enters the bed_bath zone; see src/co2_zone.py)
+    - 6-minute trailing rolling average applied to reduce sensor noise
+    - Decay window 1 h to 2 h after shower off (bed_bath, default), or 10 min
+      to 2 h 10 min after shower on (bedroom)
     - Three source concentration methods (average, outside, entry) for uncertainty
       assessment
     - Linear regression to determine λ from the log-transformed decay equation
@@ -63,11 +65,14 @@ Methodology:
     Where C_avg = α·C_outside + β·C_entry averaged over the decay window, and
     λ is determined by linear regression (slope of y vs t, forced through origin).
 
-    1. Load and merge CO2 data from three Aranet4 sensor locations (Bedroom, Entry,
-       Outside); resample to 1-minute intervals and apply 6-minute rolling average
+    1. Load and merge CO2 data from the four Aranet4 sensor locations (Bedroom,
+       Bathroom, Entry, Outside); resample to 1-minute intervals and apply a
+       6-minute trailing rolling average
     2. Load CO2 injection events from the unified event registry (or directly from
        the CO2 injection log if the registry is unavailable)
-    3. For each event, set decay window: shower_on + 10 min to shower_on + 2 h 10 min
+    3. For each event, set the decay window: shower_off + 1 h to shower_off + 2 h
+       (bed_bath), or shower_on + 10 min to shower_on + 2 h 10 min (bedroom).
+       In bed_bath mode, build the offset-corrected, volume-weighted zone series
     4. Calculate y = -ln[(C(t) - C_avg) / (C_0 - C_avg)] for each timestep
     5. Perform linear regression of y vs t to obtain λ (slope, forced through origin)
     6. Repeat steps 4–5 using three source concentration methods (average, outside,
@@ -103,6 +108,9 @@ Update log:
         offset, volume weighting, the 1 h to 2 h after shower off window,
         and the co2_zone, co2_monitors, and bath_offset_ppm output columns.
         --entry-stop applies to the bedroom zone only.
+    2026-12-15  Skip reasons name a missing source or zone series instead of
+        reporting "C_bedroom already at or below C_avg"; docstrings updated
+        for the bed_bath default and the 2-min Aranet4 interval.
 """
 
 import sys
@@ -282,8 +290,9 @@ def load_and_merge_co2_data() -> pd.DataFrame:
     """
     Load CO2 data from all four Aranet4 sensors and merge into a single DataFrame.
 
-    Bedroom, Entry, and Outside are used for λ calculations. Bathroom is loaded
-    for plotting context only and is not used in any decay computation.
+    Bedroom, Entry, and Outside are used for λ calculations. Bathroom enters the
+    λ fit through the bed_bath zone (src/co2_zone.py); the bedroom zone uses it
+    for plotting only.
 
     Returns:
         pd.DataFrame: DataFrame with columns: datetime, C_bedroom, C_bathroom,
@@ -293,7 +302,7 @@ def load_and_merge_co2_data() -> pd.DataFrame:
     print("\nLoading Aranet4 CO2 data...")
 
     # Load data for each location.
-    # Bathroom is included for plotting only; not used in λ calculations.
+    # Bathroom enters the bed_bath zone fit (src/co2_zone.py).
     locations = {
         "Bedroom": "bedroom",
         "Bathroom": "bathroom",
@@ -720,6 +729,25 @@ def calculate_lambda_analytical(
     # Calculate mean source concentration over the decay window (constant)
     c_avg = float(np.nanmean(c_source_array))
 
+    # A missing source series (e.g. no Mh Outside data after 2026-07-15 09:40)
+    # makes C_avg NaN; report it as such rather than as a decayed zone
+    if not np.isfinite(c_avg):
+        return {
+            "lambda_mean": np.nan,
+            "lambda_std": np.nan,
+            "r_squared": np.nan,
+            "n_points": 0,
+            "skip_reason": f"No {source_mode} source CO2 data in the decay window",
+        }
+    if not np.any(np.isfinite(c_bedroom)):
+        return {
+            "lambda_mean": np.nan,
+            "lambda_std": np.nan,
+            "r_squared": np.nan,
+            "n_points": 0,
+            "skip_reason": "No zone CO2 data in the decay window",
+        }
+
     # Get initial bedroom concentration
     c_0 = float(c_bedroom[0])
 
@@ -799,7 +827,7 @@ def calculate_lambda_analytical(
             ),
         }
 
-    # Reject poor fits below the R² threshold      <-- INSERT HERE
+    # Reject poor fits below the R² threshold
     if (not np.isfinite(r_squared)) or (r_squared < MIN_R_SQUARED):
         return {
             "lambda_mean": np.nan,

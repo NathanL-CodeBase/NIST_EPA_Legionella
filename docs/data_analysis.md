@@ -57,27 +57,27 @@ All five are driven by a unified event registry (Section 3.2) that assigns a con
 
 ### 3.2.1 Shower Event Detection
 
-Shower start and stop times are recorded by the automated control system in `shower_log_file.csv`. Each row is a discrete state change: shower on, shower off, bathroom fan on, or bathroom fan off, with a timestamp in EDT. Consecutive on/off pairs per device are parsed into individual events characterized by start time, stop time, and duration. Only events beginning on or after 2026-01-15 15:00 are retained.
+Shower start and stop times are recorded by the automated control system in `shower_log_file.csv`. Each row is a discrete state change: shower on, shower off, bathroom fan on, or bathroom fan off, with a timestamp in local clock time (the column is labelled `datetime_EDT`, but the clock followed EST before the 2026-03-08 daylight saving change; Section 2.3.2). Consecutive on/off pairs per device are parsed into individual events characterized by start time, stop time, and duration. Only events beginning on or after 2026-01-15 15:00 are retained.
 
-Analysis events run at 03:00 and 15:00 EDT (Section 2.3.2): 174 and 171 of the 352 numbered events. From 2026-01-15 to 2026-01-21 the protocol also ran at 09:00 and 21:00, which accounts for the remaining 7. `scripts/moduair_event_peak_times.py` keeps only ON transitions within ±5 minutes of 03:00 or 15:00 so that off-hour water temperature verification runs are dropped before any fleet figure is built.
+Analysis events run at 03:00 and 15:00 local clock time (Section 2.3.2): 174 and 171 of the 352 numbered events. From 2026-01-15 to 2026-01-21 the protocol also ran at 09:00 and 21:00, which accounts for the remaining 7. `scripts/moduair_event_peak_times.py` keeps only ON transitions within ±5 minutes of 03:00 or 15:00 so that off-hour water temperature verification runs are dropped before any fleet figure is built.
 
 ### 3.2.2 CO₂ Event Matching
 
-CO₂ injection events are logged independently in `CO2_log_file.csv`, which records valve state changes and mixing fan activations. Each injection event is matched to the nearest shower event within a bidirectional tolerance of ±10 minutes, one to one. Unmatched shower events receive a synthetic CO₂ placeholder record with a duration inferred from neighboring matched events, so the registry stays complete and consistently numbered regardless of CO₂ data availability.
+CO₂ injection events are logged independently in `CO2_log_file.csv`, which records valve state changes and mixing fan activations. Each injection event is matched one to one to the shower whose expected injection time, shower_on − 20 min, lies within ±10 min of the logged injection start (`src/event_matching.py`). Unmatched shower events receive a synthetic CO₂ placeholder record with a duration inferred from neighboring matched events, so the registry stays complete and consistently numbered regardless of CO₂ data availability.
 
 ### 3.2.3 Event Numbering and Naming
 
 Matched shower and CO₂ pairs receive sequential integer event numbers from 1. Each event also receives a structured test name (Section 2.2.6) based on the configuration active at its start time, resolved from the time-stamped transition tables in `src/event_manager.py`. The registry stores λ_average, λ_out, and λ_entry with their R², and the `co2_monitors` flag (Section 3.3.4), for every event with a valid CO₂ match.
 
-[CHECK: events relying on a synthetic CO₂ record are flagged, but whether they carry a λ forward from the nearest valid event of the same configuration, or are dropped from aerosol analysis entirely, is not stated in the code comments. Confirm the intended behavior and make the code match.]
+Events with a synthetic CO₂ record (`is_co2_synthetic = True`, 17 numbered events) are neither dropped nor given a borrowed λ. The CO₂ analysis fits them from the measured Aranet4 data in the same decay window as every other event. In the 2026-12-15 run, 9 of them have λ, 3 fail the R² check, 4 have no source or zone CO₂ data, and 1 (2026-03-08 03:00) falls in an excluded date range.
 
 ### 3.2.4 Exclusion Criteria
 
 Excluded events stay in the registry with `is_excluded = True` and an `exclusion_reason`. Exclusions are applied before any analysis step and excluded events do not appear in summary outputs.
 
-**Duration-based exclusion.** Any shower event measuring outside 9 min 55 s to 10 min 5 s is treated as a manual water temperature verification run or a control-system test and excluded with a null event number and `exclusion_reason = "Water temperature testing (duration: X.X min)"`.
+**Duration-based exclusion.** Any shower event measuring outside 9 min 55 s to 10 min 5 s is treated as a manual water temperature verification run or a control-system test and excluded with a null event number and `exclusion_reason = "Water temperature testing (duration: X.X min, expected: 10 min ±5s)"`.
 
-**Predefined individual event exclusions.** Five events are excluded for documented confounding activity:
+**Predefined individual event exclusions.** Five dates are listed in `EXCLUDED_EVENTS` for documented confounding activity. The 2026-05-13 15:00 entry matches no event: the shower log records no shower from 2026-05-11 03:00 to 2026-05-14 16:07, inside the 2026-05-11 to 2026-05-15 CO₂ failure range. The other four each exclude one event.
 
 | Date and time | Reason |
 |---|---|
@@ -87,7 +87,7 @@ Excluded events stay in the registry with `is_excluded = True` and an `exclusion
 | 2026-05-13 15:00 | LVP flooring installation |
 | 2026-05-21 15:00 | Bathroom flooring removal |
 
-The last two are also permanent changes to the interior surfaces of the test rooms, not one-day disturbances. See the note at the end of Section 2.8.
+The flooring entries are also permanent changes to the interior surfaces of the test rooms, not one-day disturbances. See the note at the end of Section 2.8.
 
 **Predefined date range exclusions.** Four ranges are excluded:
 
@@ -138,13 +138,13 @@ Each is averaged over the full decay window to give a single scalar for the regr
 
 ### 3.3.3 Data Preprocessing
 
-Aranet4 data from Bedroom, Bathroom, Entry, and Outside are loaded from manufacturer-exported files (`.xlsx` through March 2026, `.csv` from 2026-03-27), resampled to a regular 1-minute grid by linear interpolation, then smoothed with a 6-minute centered rolling average before the regression.
+Aranet4 data from Bedroom, Bathroom, Entry, and Outside are loaded from manufacturer-exported files (`.xlsx` through March 2026, `.csv` from 2026-03-27), resampled to a regular 1-minute grid by linear interpolation, then smoothed with a 6-minute trailing rolling average (`center=False`) before the regression. Bedroom, Entry, and Outside log every 2 min and Bathroom every 1 min, so the 1-minute grid interpolates every other Bedroom, Entry, and Outside value.
 
 ### 3.3.4 Bedroom + Bathroom Zone and Regression Window
 
 Since 2026-12-14 the default (`--co2-zone bed_bath`, `src/co2_zone.py`) treats Bedroom #1 and Bathroom #1 as one zone. After a shower, bathroom CO₂ rises above the bedroom and stays 300 to 500 ppm higher through the decay. With the bathroom door open, that CO₂ returns to the bedroom, and the bedroom-only fit failed R² ≥ 0.75 for 35 of 69 events with CO₂ data from 2026-06-03 on (25 of them 03:00 showers).
 
-1. The bathroom series is shifted by the bedroom minus bathroom mean over shower_on − 60 min to shower_on − 45 min, before the CO₂ injection at 22 min before the shower. Over all 160 events with both monitors in that window the bathroom read 82 ppm higher (median, SD 35 ppm); over the 48 such events from 2026-06-03 on it read 110 ppm higher (SD 19 ppm). The offset is computed per event.
+1. The bathroom series is shifted by the bedroom minus bathroom mean over shower_on − 60 min to shower_on − 45 min, before the CO₂ injection at 22 min before the shower. Over all 160 events with both monitors in that window the bathroom read 82 ppm higher (median, SD 35 ppm); over the 39 such events from 2026-06-03 on it read 110 ppm higher (median, SD 19 ppm). The offset is computed per event.
 2. With both monitors, $C = (V_{bed}C_{bed} + V_{bath}C_{bath}) / (V_{bed} + V_{bath})$ with $V_{bed}$ = 36.11 m³ and $V_{bath}$ = 16.88 m³. With one monitor, that monitor is used alone and the event is flagged in `co2_monitors` (`both`, `bedroom_only`, `bathroom_only`, or `none`). A bathroom series with no data in the baseline window counts as missing, since it cannot be offset. A monitor counts as present when it covers at least 80 % of the decay window.
 3. The decay window is 1 h to 2 h after shower off, the same window as the particle β fit.
 
@@ -158,7 +158,7 @@ In both modes $C_0$ is the first data point at window start, and $C_{bg}$ is com
 
 ### 3.3.5 Air Change Rate Results
 
-From the 2026-12-15 run: of the 352 numbered events, 17 carry a predefined exclusion, 40 fail the R² check, and 40 have no λ (sensor outages, injection failures, or too small a CO₂ excess), leaving 255 with an air change rate.
+From the 2026-12-15 run: of the 352 numbered events, 17 carry a predefined exclusion, 40 fail the R² check, and 40 have no λ (sensor outages, injection failures, or too small a CO₂ excess), leaving 255 with an air change rate. Events 351 and 352 (2026-07-15 15:00 and 2026-07-16 03:00) have no λ_out because the Outside Aranet4 record ends 2026-07-15 09:40 and the later data are lost; λ_entry fails the 50 ppm minimum excess for both. Excluded events carry no λ, R², or `co2_monitors` value in either `event_log.csv` or `co2_lambda_summary.csv`; the R² behind a poor-fit exclusion is kept in `exclusion_reason`.
 
 | Event set | λ_out (h⁻¹) | λ_entry (h⁻¹) |
 |---|---|---|
@@ -172,7 +172,7 @@ Values are mean ± standard deviation.
 1. **Source concentration assumption.** The spread between $\lambda_{out}$ and $\lambda_{ent}$ is the dominant inter-method uncertainty and is reported as a bracket rather than collapsed to a single value.
 2. **Statistical fitting uncertainty.** Standard error of the regression slope, from sensor noise and short-term concentration fluctuation.
 3. **Well-mixed zone assumption.** The zone model treats the bedroom plus bathroom as uniform in CO₂ from 1 h after shower off. Section 3.4.3 shows the bedroom is close to uniform for aerosol in that hour and not in the first hour after a warm shower.
-4. **CO₂ sensor accuracy and offset.** ±50 ppm ±3 % of reading; at the 1500 ppm to 2000 ppm injection peak, approximately ±95 ppm to ±110 ppm. The per-event bathroom offset removes the bedroom-to-bathroom bias but not any bias between the indoor monitors and the entry or outside monitors, which enter λ as the background concentration.
+4. **CO₂ sensor accuracy and offset.** ±(30 ppm + 3 % of reading) (Aranet4 PRO datasheet TDSPC003); at the 1500 ppm to 2000 ppm injection peak, approximately ±75 ppm to ±90 ppm. The per-event bathroom offset removes the bedroom-to-bathroom bias but not any bias between the indoor monitors and the entry or outside monitors, which enter λ as the background concentration.
 5. **Mixed methods.** Single-monitor events (100 of 255) use one room's concentration; that room's value need not equal the volume-weighted zone value.
 6. **Ambient variability.** Outdoor wind speed and direction drive infiltration. The reported λ is a 1-hour time average, not an instantaneous value.
 
@@ -247,9 +247,9 @@ $$C_{room} = 0.32\,C_{high} + 0.28\,C_{mid} + 0.20\,C_{bed} + 0.20\,C_{low} \tag
 2. The ratio of the event-averaged C_bed1 to the event-averaged C_room against time, aligned on minute index with 0 at shower on, from 15 min before shower on through the 2-hour deposition window. Events are grouped by registry water temperature code into W38-W41, W49, and W24. A ±1 standard deviation band is drawn only at minutes where at least three events contribute.
 3. The same scatter restricted to W38-W41 events and split into two windows, each with its own Deming fit: **onset**, shower_on to shower_on + 60 min inclusive, and **decay**, shower_off + 60 min to shower_off + 120 min inclusive.
 
-The onset and decay split is the substantive result. Correlation between C_bed1 and C_room is weak during onset and strong during decay, and C_bed1 reads low against C_room in both. The draft report gives average r² = 0.60 for onset and 0.91 for decay across bins up to 3.0 µm, with average slopes of 1.29 and 1.14 respectively. The room is therefore not uniform during the first hour, and is close to uniform during the second.
+The onset and decay split is the substantive result. Correlation between C_bed1 and C_room is weak during onset and strong during decay, and C_bed1 reads low against C_room in both. Averaged over bins 0 to 6 (up to 3.0 µm), `moduair_room_ratio_fit_w38_w41.csv` gives r² = 0.57 and slope 1.15 for onset, and r² = 0.92 and slope 1.29 for decay. The V2 draft states r² = 0.60 and 0.91 with slopes of 1.29 and 1.14; its slopes appear swapped between the two windows, and its onset r² does not match the file. The room is therefore not uniform during the first hour, and is close to uniform during the second.
 
-[CHECK: the V2 draft body text describes 73 experiments at 38 °C to 41 °C, while its Fig. 12 caption and several other passages give 77. The registry lists 81 analysis events from 2026-06-03 03:00 to 2026-07-16, 3 of them before the fleet install on 2026-06-04. Confirm both counts against `moduair_room_ratio_fit_w38_w41.csv` and the event count the script reports.]
+[CHECK: the V2 draft body text describes 73 experiments at 38 °C to 41 °C, while its Fig. 12 caption and several other passages give 77. The registry lists 81 analysis events from 2026-06-03 03:00 to 2026-07-16 03:00. 77 of them are at W38, the other 4 at W49 (2026-07-14 15:00, 2026-07-15 03:00) and W24 (2026-07-15 15:00, 2026-07-16 03:00), so 77 is the W38 count. 2 of the 81 (events 272 and 273, 2026-06-03) came before the fleet; the fleet reports from the 2026-06-04 03:00 event on (`moduair_event_peak_times.csv`). The 73 does not match any registry count; confirm what it counts.]
 
 **Transfer to the single-monitor record.** The bin-specific ratio of the averaged curves can be applied to an event that had only Bed 1, to estimate a room average:
 
@@ -326,7 +326,7 @@ Two fits are made per bin and event, one with $\lambda_{out}$ and one with $\lam
 | 3.0–4.0 | 28 / 27 | 0.89 ± 0.26 | 0.81 ± 0.31 | 0.95 ± 0.14 | 0.91 ± 0.22 |
 | 4.0–5.2 | 13 / 14 | 1.2 ± 0.34 | 1.2 ± 0.37 | 1.0 ± 0 | 0.97 ± 0.067 |
 
-The 5.2 µm to 6.5 µm bin has one valid fit and the two larger bins none. $\beta_{loss,out}$ is below the mean $\lambda_{out}$ of 0.19 h⁻¹ for bins below 1.0 µm and above it from 1.3 µm. Against the bedroom-only λ of 2026-12-10, $\beta_{loss}$ rose 0.04 h⁻¹ to 0.07 h⁻¹ below 3 µm, which offsets the 25 % lower λ.
+The 5.2 µm to 6.5 µm bin has one valid fit and the two larger bins none. $\beta_{loss,out}$ is below the mean $\lambda_{out}$ of 0.19 h⁻¹ for bins below 1.0 µm (0.053 h⁻¹ to 0.14 h⁻¹), about equal at 1.0 µm to 1.3 µm (0.20 h⁻¹), and above it from 1.3 µm (0.26 h⁻¹ and up). Against the bedroom-only λ of 2026-12-10, $\beta_{loss,out}$ rose 0.02 h⁻¹ to 0.07 h⁻¹ and $\beta_{loss,entry}$ 0.02 h⁻¹ to 0.08 h⁻¹ below 3 µm, which offsets the 25 % lower λ.
 
 ### 3.4.6 Peak Time and Forward-Euler Prediction
 
@@ -344,9 +344,9 @@ Solving Eq. (3-8) for the emission term at each 1-minute step:
 
 $$E_t = \frac{V\left(C_{t+1} - C_t\right)}{\Delta t} - p\,\lambda\,V\,C_{out,t} + \lambda\,V\,C_t + \beta_{loss}\,V\,C_t \tag{3-11}$$
 
-$E_t$ is computed from shower on to the peak time (Section 3.4.6). $E_{average}$ is the mean of the positive $E_t$ values in that window, in # min⁻¹; at least 3 valid steps are required. $E_{total}$ is the trapezoidal integral of $\max(E_t, 0)$ over the same window, in particles.
+$E_t$ is computed from shower on to the peak time (Section 3.4.6). $E_{average}$ is the mean of the positive $E_t$ values in that window, in # min⁻¹. The window must hold at least 3 one-minute rows (`MIN_POINTS_EMISSION`) and give at least one positive $E_t$; steps with a missing value are skipped, and no minimum count of valid steps is applied. The reported standard deviation of $E_t$ divides by $n$, not $n - 1$ (`np.std`). $E_{total}$ is the trapezoidal integral of $\max(E_t, 0)$ over the same window, in particles.
 
-[CHECK: the V2 draft's Equation 11 writes $E_{average} = \Delta t \cdot (E_{t_i} + \dots + E_{t_n})/n$, which has units of particles, and takes $n$ as the steps where the concentration rises. The code reports the mean of positive $E_t$ without the $\Delta t$ factor, and the integral separately as $E_{total}$. The 2026-12-15 tracked corrections to the V2 draft align the text with the code and flag the equation.]
+[CHECK: the V2 draft's Equation 11 (Equation 9 in the 2026-12-15 v2 redline, after the duplicate equation numbers were corrected) writes $E_{average} = \Delta t \cdot (E_{t_i} + \dots + E_{t_n})/n$, which has units of particles, and takes $n$ as the steps where the concentration rises. The code reports the mean of positive $E_t$ without the $\Delta t$ factor, and the integral separately as $E_{total}$. The 2026-12-15 tracked corrections to the V2 draft align the text with the code and flag the equation.]
 
 **Four emission variants** (`src/particle_emission_variants.py`):
 
@@ -430,7 +430,7 @@ For event-level RH time-series figures, sensors with limited relevance to the ba
 | Criterion | Applied at | Disposition |
 |---|---|---|
 | Shower duration outside 10.0 min ± 5 s | All analysis | `is_excluded = True`; `event_number = NaN`; retained in registry |
-| Five predefined individual events | All analysis | `is_excluded = True`; retained in registry |
+| Five predefined individual event dates (four match an event) | All analysis | `is_excluded = True`; retained in registry |
 | Four predefined date ranges | All analysis | `is_excluded = True`; retained in registry |
 | Shower before 2026-06-03 | Aerosol mass balance (default) | Not analyzed unless `--all-events` or `--start-date` is given |
 | Initial CO₂ concentration excess below 50 ppm, fewer than 10 points, or λ outside 0 h⁻¹ to 10 h⁻¹ | CO₂ decay (λ) | λ for that source is NaN |
@@ -466,7 +466,7 @@ Numerical results are reported to three significant figures in data output files
 Unless a figure caption or table header says otherwise:
 
 - **Mean:** arithmetic mean across replicate events within a configuration, or across configurations within a water temperature group.
-- **Standard deviation:** sample standard deviation, divisor $n - 1$.
+- **Standard deviation:** sample standard deviation, divisor $n - 1$. The per-event $E_t$ standard deviation (`E_std`, Section 3.4.7) is the exception: it divides by $n$.
 - **Uncertainty bars:** ±1.96 × standard error of the mean, an approximate 95 % confidence interval assuming approximate normality.
 - **Boxplots:** center line is the median; box edges are the 25th and 75th percentiles; whiskers reach the most extreme observation within 1.5 × IQR of the nearest box edge; observations beyond the whiskers are plotted as open circles.
 - **Standard deviation bands on aligned time series:** drawn only at minutes where at least three events contribute.
@@ -535,9 +535,9 @@ Older figures and workbooks were produced by methods that are no longer the defa
 | Report element | Status in this repository |
 |---|---|
 | C_zone with a bathroom aerosol term (V2 Equation 1) | Not implemented; C_room is bedroom only (Section 3.4.3). MOD-PM-00555 data exist only from 2026-06-26 01:00 |
-| Equation 11 ($\Delta t$ times the mean of $E_t$; $n$ = rising steps) | Code takes the mean of positive $E_t$ from shower on to the peak, without $\Delta t$ (Section 3.4.7) |
+| Equation 11, Equation 9 in the v2 redline ($\Delta t$ times the mean of $E_t$; $n$ = rising steps) | Code takes the mean of positive $E_t$ from shower on to the peak, without $\Delta t$ (Section 3.4.7) |
 | Bedroom floor area 16.5 m² | CAD gives 14.71 m² (3.778 m by 3.893 m), closet excluded |
 | 195/813 correction | Fit produced, never applied (Section 3.4.2) |
-| Event counts 77 and 73 for the fleet period | Registry lists 81 analysis events from 2026-06-03; 50 have λ |
+| Event counts 77 and 73 for the fleet period | Registry lists 81 analysis events from 2026-06-03, 77 of them at W38; 50 have λ. 73 is not traced |
 
 Items resolved since the 2026-09-16 version of this document: the C_adjusted room transfer (implemented in `src/particle_room_correction.py`, then dropped from the report), the emission variants (implemented in `src/particle_emission_variants.py`), the control volumes (36.1086 m³ and 52.9903 m³ from CAD; the report's 54.6 m³ corrected to 53.0 m³), the penetration window (replaced by the two-step fit), and the β_loss,entry copy-paste value (the report's Table 6 now comes from `particle_analysis_summary.xlsx`).

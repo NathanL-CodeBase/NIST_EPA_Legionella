@@ -69,6 +69,11 @@ Applications:
 Author: Nathan Lima
 Institution: National Institute of Standards and Technology (NIST)
 Date: January 2026
+
+Update log:
+    2026-12-15  save_event_registry attaches no CO2 fit results to excluded
+        events, so event_log.csv agrees with co2_lambda_summary.csv for the
+        lambda R² exclusions.
 """
 
 import sys
@@ -735,7 +740,10 @@ def save_event_registry(
         co2_monitors = ""
         co2_skip_reason = ""
 
-        if co2_event is not None and not co2_results_df.empty:
+        # Excluded events carry no CO2 fit results, so the log agrees with
+        # co2_lambda_summary.csv, which skips excluded events. The R² behind a
+        # poor-fit exclusion stays in exclusion_reason.
+        if co2_event is not None and not co2_results_df.empty and not is_excluded:
             # Match by injection_start time
             co2_time = co2_event.get("injection_start")
             if co2_time is not None:

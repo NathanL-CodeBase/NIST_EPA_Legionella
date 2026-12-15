@@ -11,8 +11,9 @@ After a shower, bathroom CO2 rises above the bedroom and stays 300 to 500 ppm
 higher through the decay. With the bathroom door open, that CO2 feeds back
 into the bedroom, so a bedroom-only exponential fails (R^2 < 0.75 for 35 of
 69 events from 2026-06-03 on). The bathroom Aranet4 also reads about 110 ppm
-above the bedroom before every injection (SD 19 ppm over 48 events), which
-points to a fixed sensor offset.
+above the bedroom before every injection from 2026-06-03 on (median, SD 19 ppm
+over the 39 events with both monitors in the baseline window), which points
+to a fixed sensor offset.
 
 Method (D. Poppendieck, 2026-12-14):
     1. Average C_bedroom and C_bathroom over shower_on - 60 min to
@@ -34,6 +35,7 @@ Institution: National Institute of Standards and Technology (NIST)
 Created: 2026-12-14
 Update log:
     2026-12-14  Created.
+    2026-12-15  Corrected the baseline offset event count (39, not 48).
 """
 
 from datetime import datetime, timedelta
