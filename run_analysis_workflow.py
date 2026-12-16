@@ -2,17 +2,33 @@
 
 Convenient entry point to execute the full data analysis pipeline for the NIST EPA Legionella project.
 
-The pipeline follows the steps described in the README's "Analysis Workflow" section and runs each
-script in the required order. If any step fails, the script aborts and returns a non‑zero exit code.
+The pipeline runs each script in dependency order (see STEPS below). If any step fails, the
+workflow stops and returns that step's exit code; rerun with --start-at <step> to resume.
 
 Each script's full stdout+stderr output is saved to its own log file under
 {data_root}/output/logs/<script_name>.log (overwritten on each run).
 On failure, the last 30 lines of the log are printed to the terminal.
 
-Usage:
+Every step runs with the Python interpreter that launched this script, so start it from
+the activated project environment:
+
+    conda activate epa_mh
     python run_analysis_workflow.py
+    python run_analysis_workflow.py --start-at particle_decay_analysis
+    python run_analysis_workflow.py --list
+
+Update log:
+    2026-12-16  Steps run with sys.executable instead of "conda activate epa_mh && python",
+        which needed conda initialized for cmd.exe. Added the fleet (moduair_*),
+        inhaled dose, HOBO, CO2 source figure, event-range boxplot, and config export
+        steps (the fleet export runs twice: per sensor, then --c-room), so a full run
+        reproduces every report figure and output. Removed
+        --entry-stop (ignored by the default bed_bath CO2 zone). rh_temp_other_analysis
+        runs with --replot so existing figures are redrawn. Added --start-at and --list.
 """
 
+import argparse
+import os
 import subprocess
 import sys
 import time
@@ -20,6 +36,54 @@ from pathlib import Path
 
 # Number of log tail lines to print to terminal on failure
 ERROR_TAIL_LINES = 30
+
+EXPECTED_ENV = "epa_mh"
+
+# (script, extra arguments). Order is the dependency order:
+#   - processing scripts build the cleaned QuantAQ, CO2 log, and shower log inputs
+#   - event_registry builds event_log.csv and runs the CO2 analysis internally to apply
+#     the lambda R2 exclusion; co2_decay_analysis then reruns it with the event figures
+#   - moduair_* read event_log.csv and the fleet chunk files
+#   - rh_temp_other_analysis writes rh_temp_wind_summary.xlsx (Bedroom_Conditions), which
+#     the particle figure and inhaled dose boxplot scripts read
+#   - particle_decay_analysis writes particle_analysis_summary.xlsx, read by every
+#     particle figure script and by the inhaled dose boxplots
+# download_quantaq_data.py is not run here: the experimental campaign ended 2026-07-16
+# and no further QuantAQ data will be collected. Run it manually if the local QuantAQ
+# cache ever needs to be rebuilt.
+STEPS: list[tuple[str, list[str]]] = [
+    ("scripts/process_quantaq_data.py", []),
+    ("scripts/process_co2_log.py", []),
+    ("scripts/process_shower_log.py", []),
+    ("scripts/event_registry.py", ["--force"]),
+    ("scripts/co2_decay_analysis.py", []),
+    ("scripts/co2_lambda_source_figure.py", []),
+    ("scripts/moduair_correction_factor.py", []),
+    ("scripts/moduair_cave_ratio.py", []),
+    ("scripts/moduair_bin2_timeseries.py", []),
+    ("scripts/moduair_event_peak_times.py", []),
+    ("scripts/rh_temp_other_analysis.py", ["--replot"]),
+    ("scripts/hobo_onset_decay_figures.py", []),
+    ("scripts/particle_decay_analysis.py", []),
+    ("scripts/particle_emission_variant_figures.py", []),
+    ("scripts/boxplot_event_ranges.py", []),
+    ("scripts/particle_inhalation_dose_analysis.py", []),
+    ("scripts/particle_inhalation_dose_boxplots.py", []),
+    ("scripts/export_config_timeseries.py", []),
+    ("scripts/export_config_timeseries_fleet.py", []),
+    ("scripts/export_config_timeseries_fleet.py", ["--c-room"]),
+]
+
+
+def _step_names() -> list[str]:
+    """Return a unique name per step; a repeated script gets its first flag as a suffix."""
+    names: list[str] = []
+    for script, extra in STEPS:
+        name = Path(script).stem
+        if name in names and extra:
+            name = f"{name}_{extra[0].lstrip('-').replace('-', '_')}"
+        names.append(name)
+    return names
 
 
 def _get_log_dir() -> Path:
@@ -46,7 +110,9 @@ def _print_log_tail(log_path: Path, n: int = ERROR_TAIL_LINES) -> None:
         print(f"(Could not read log file: {log_path})")
 
 
-def run_command(command: list[str], log_dir: Path, cwd: Path | None = None) -> float:
+def run_command(
+    command: list[str], log_dir: Path, cwd: Path | None = None, step_name: str | None = None
+) -> float:
     """Run a command, saving all output to a log file.
 
     The terminal shows only the "Running …" and "Finished in … seconds" lines.
@@ -60,44 +126,25 @@ def run_command(command: list[str], log_dir: Path, cwd: Path | None = None) -> f
         Directory where per-script log files are written.
     cwd: Path | None, optional
         Working directory for the command. Defaults to the repository root.
+    step_name: str | None, optional
+        Log file and --start-at name; defaults to the script's file stem.
     """
-    import os
-    import shlex
-
-    # Derive log file name from the script argument (e.g. "scripts/co2_decay_analysis.py")
     script_arg = next((a for a in command if a.endswith(".py")), command[-1])
-    script_name = Path(script_arg).stem
+    script_name = step_name or Path(script_arg).stem
     log_path = log_dir / f"{script_name}.log"
-
-    # Determine if we are already inside the epa_mh environment
-    current_env = os.getenv("CONDA_DEFAULT_ENV")
-    exec_str: str | None = None
-    if current_env != "epa_mh":
-        cmd_str = " ".join(shlex.quote(arg) for arg in command)
-        exec_str = f"conda activate epa_mh && {cmd_str}"
 
     print(f"Running {script_name} ...")
 
     start = time.time()
     with log_path.open("w", encoding="utf-8") as log_fh:
         try:
-            if exec_str is not None:
-                subprocess.run(
-                    exec_str,
-                    cwd=str(cwd) if cwd is not None else None,
-                    shell=True,
-                    check=True,
-                    stdout=log_fh,
-                    stderr=subprocess.STDOUT,
-                )
-            else:
-                subprocess.run(
-                    command,
-                    cwd=str(cwd) if cwd is not None else None,
-                    check=True,
-                    stdout=log_fh,
-                    stderr=subprocess.STDOUT,
-                )
+            subprocess.run(
+                command,
+                cwd=str(cwd) if cwd is not None else None,
+                check=True,
+                stdout=log_fh,
+                stderr=subprocess.STDOUT,
+            )
         except subprocess.CalledProcessError as e:
             elapsed = time.time() - start
             print(
@@ -105,6 +152,7 @@ def run_command(command: list[str], log_dir: Path, cwd: Path | None = None) -> f
                 f"after {elapsed:.2f} seconds"
             )
             print(f"Full log: {log_path}")
+            print(f"Resume with: python run_analysis_workflow.py --start-at {script_name}")
             _print_log_tail(log_path)
             sys.exit(e.returncode)
 
@@ -114,29 +162,38 @@ def run_command(command: list[str], log_dir: Path, cwd: Path | None = None) -> f
 
 
 def main() -> None:
+    names = _step_names()
+    parser = argparse.ArgumentParser(description="Run the full EPA Legionella analysis pipeline.")
+    parser.add_argument(
+        "--start-at",
+        choices=names,
+        default=None,
+        help="Skip the steps before this one (resume after a failure)",
+    )
+    parser.add_argument("--list", action="store_true", help="Print the steps and exit")
+    args = parser.parse_args()
+
+    if args.list:
+        for i, (name, (script, extra)) in enumerate(zip(names, STEPS), start=1):
+            print(f"{i:2d}. {name:36s} {script} {' '.join(extra)}".rstrip())
+        return
+
+    env = os.getenv("CONDA_DEFAULT_ENV")
+    print(f"Python: {sys.executable}")
+    if env != EXPECTED_ENV:
+        print(f"Warning: active conda environment is {env!r}, expected {EXPECTED_ENV!r}")
+
     repo_root = Path(__file__).resolve().parent
     log_dir = _get_log_dir()
+    first = names.index(args.start_at) if args.start_at else 0
 
-    # Define the pipeline steps as (command list, optional working directory).
-    # download_quantaq_data.py is not run here: the experimental campaign
-    # ended 2026-07-16 and no further QuantAQ data will ever be collected, so
-    # every pipeline run was re-hitting the API for zero new records. Run it
-    # manually (one-off) if the local QuantAQ cache ever needs to be rebuilt.
-    steps = [
-        (["python", "scripts/process_quantaq_data.py"], repo_root),
-        (["python", "scripts/process_co2_log.py"], repo_root),
-        (["python", "scripts/process_shower_log.py"], repo_root),
-        (["python", "scripts/event_registry.py", "--force"], repo_root),
-        (["python", "scripts/co2_decay_analysis.py", "--entry-stop"], repo_root),
-        (["python", "scripts/rh_temp_other_analysis.py"], repo_root),
-        (["python", "scripts/particle_decay_analysis.py"], repo_root),
-        (["python", "scripts/particle_emission_variant_figures.py"], repo_root),
-    ]
+    total = 0.0
+    for name, (script, extra) in list(zip(names, STEPS))[first:]:
+        total += run_command(
+            [sys.executable, script, *extra], log_dir=log_dir, cwd=repo_root, step_name=name
+        )
 
-    for cmd, cwd in steps:
-        run_command(cmd, log_dir=log_dir, cwd=cwd)
-
-    print("All analysis steps completed successfully.")
+    print(f"All analysis steps completed successfully ({total / 60:.1f} min).")
 
 
 if __name__ == "__main__":

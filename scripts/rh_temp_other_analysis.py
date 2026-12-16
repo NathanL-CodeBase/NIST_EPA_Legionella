@@ -64,6 +64,14 @@ Applications:
 Author: Nathan Lima
 Institution: National Institute of Standards and Technology (NIST)
 Date: 2026
+
+Update log:
+    2026-12-16  Per-event time series figures are closed after saving; they
+        were left open (about 1,056 figures for 352 events), which exhausted
+        memory on a laptop. Cached sensor data is sorted once and windowed by
+        binary search instead of a full boolean mask per lookup. Added
+        --replot to redraw figures that already exist (by default they are
+        skipped).
 """
 
 import sys
@@ -72,6 +80,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
@@ -212,7 +221,8 @@ def preload_all_sensor_data(events: List[Dict]) -> Dict[str, pd.DataFrame]:
     for sensor_name, cfg in SENSOR_CONFIG.items():
         data = load_sensor_data(sensor_name, cfg, global_start, global_end)
         if data is not None and not data.empty:
-            _SENSOR_DATA_CACHE[sensor_name] = data
+            # Sorted once so get_cached_sensor_data can window by binary search
+            _SENSOR_DATA_CACHE[sensor_name] = data.sort_values("datetime").reset_index(drop=True)
 
     print(f"  Loaded {len(_SENSOR_DATA_CACHE)} sensors into cache")
     return _SENSOR_DATA_CACHE
@@ -236,8 +246,12 @@ def get_cached_sensor_data(
         return None
 
     data = _SENSOR_DATA_CACHE[sensor_name]
-    mask = (data["datetime"] >= start_date) & (data["datetime"] <= end_date)
-    filtered = data.loc[mask].copy()
+    # Some sensors hold ~15 million rows; a boolean mask per lookup allocated
+    # two full-length arrays every call
+    times = data["datetime"]
+    lo = times.searchsorted(pd.Timestamp(start_date), side="left")
+    hi = times.searchsorted(pd.Timestamp(end_date), side="right")
+    filtered = data.iloc[lo:hi].copy()
 
     if filtered.empty:
         return None
@@ -725,6 +739,7 @@ def generate_time_series_plots(
     output_dir: Path,
     max_events: Optional[int] = None,
     specific_events: Optional[List[int]] = None,
+    replot: bool = False,
 ):
     """
     Generate time series plots for each shower event.
@@ -734,6 +749,7 @@ def generate_time_series_plots(
         output_dir: Directory for output plots
         max_events: Maximum events to plot (None=all, ignored if specific_events set)
         specific_events: List of specific event numbers to plot (1-indexed)
+        replot: If True, redraw figures that already exist; otherwise skip them
     """
     # Determine which events to plot
     if specific_events:
@@ -806,9 +822,9 @@ def generate_time_series_plots(
                     plot_dir
                     / f"event_{event_num:02d}-{formatted_name}_{var_type}_timeseries.png"
                 )
-                if output_path.exists():
+                if output_path.exists() and not replot:
                     continue
-                plot_environmental_time_series(
+                fig = plot_environmental_time_series(
                     data_dict=data_dict,
                     shower_on=event["shower_on"],
                     shower_off=event["shower_off"],
@@ -817,6 +833,8 @@ def generate_time_series_plots(
                     event_number=event_num,
                     test_name=test_name,
                 )
+                if fig is not None:
+                    plt.close(fig)
 
 
 def generate_comparison_plots(
@@ -1054,6 +1072,7 @@ def run_rh_temp_analysis(
     max_plot_events: Optional[int] = None,
     specific_events: Optional[List[int]] = None,
     apply_sig_figs: bool = True,
+    replot: bool = False,
 ) -> Tuple[List[Dict], List[Dict]]:
     """
     Run the complete RH, Temperature, and Wind analysis.
@@ -1063,6 +1082,7 @@ def run_rh_temp_analysis(
         generate_plots: Whether to generate plots
         max_plot_events: Maximum events to plot (None=all, ignored if specific_events set)
         specific_events: List of specific event numbers to plot (1-indexed)
+        replot: If True, redraw per-event time series figures that already exist
         apply_sig_figs: If True (default), round calculated float columns to
             SIG_FIGS_DATA significant figures before writing Excel output and apply
             SIG_FIGS_FIGURE significant figures to figure annotations.  The
@@ -1193,7 +1213,7 @@ def run_rh_temp_analysis(
 
     # Generate plots
     if generate_plots:
-        generate_time_series_plots(events, output_dir, max_plot_events, specific_events)
+        generate_time_series_plots(events, output_dir, max_plot_events, specific_events, replot)
         generate_comparison_plots(all_results, events, output_dir)
         print(f"\nEvent timeseries saved to: {get_event_figures_dir(output_dir)}/<type>_timeseries/")
         print(f"Summary plots saved to: {output_dir / 'plots'}")
@@ -1288,6 +1308,12 @@ def main():
         "(default: 3 sig figs for files, 2 sig figs for figures). "
         "Bedroom_Conditions sheet is always exempt regardless of this flag.",
     )
+    parser.add_argument(
+        "--replot",
+        action="store_true",
+        help="Redraw per-event time series figures that already exist "
+        "(default: skip them so reruns are fast)",
+    )
 
     args = parser.parse_args()
     output_dir = Path(args.output_dir) if args.output_dir else None
@@ -1301,6 +1327,7 @@ def main():
         max_plot_events=args.max_plot_events,
         specific_events=specific_events,
         apply_sig_figs=not args.no_sig_figs,
+        replot=args.replot,
     )
 
 

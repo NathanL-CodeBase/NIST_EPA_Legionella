@@ -73,7 +73,12 @@ NIST_EPA_Legionella/
 │   ├── event_matching.py             # Match CO2 injections to shower events by timing
 │   ├── particle_data_loader.py       # QuantAQ particle data loading and preparation
 │   ├── particle_room_correction.py   # Room-concentration correction for the "inside" series (C_room fleet average / pre-fleet ratio correction)
-│   ├── particle_calculations.py      # Penetration, deposition & emission calculations
+│   ├── particle_calculations.py      # p and beta fit, emission rate, forward-Euler prediction
+│   ├── particle_emission_variants.py # Per-event, per-bin E(t)1-E(t)4 variants
+│   ├── particle_results_export.py    # particle_analysis_summary.xlsx writer, including the table6 sheet
+│   ├── deposition_model.py           # Lai and Nazaroff (2000) deposition rate (beta_lit) for Bedroom #1
+│   ├── co2_zone.py                   # Bedroom + bathroom CO2 zone (offset, volume weighting, monitors flag)
+│   ├── inhalation_dose.py            # Cumulative inhaled particle count
 │   ├── plot_co2.py                   # CO2 decay visualization functions
 │   ├── plot_environmental.py         # RH, temperature, wind visualization
 │   ├── plot_particle.py              # Particle decay visualization (re-exports boxplot/comparison functions)
@@ -108,12 +113,16 @@ NIST_EPA_Legionella/
 │   ├── particle_decay_analysis.py    # Particle penetration, deposition & 4-variant emission analysis (E1-E4; per-event figures)
 │   ├── particle_emission_variant_figures.py  # Run after particle_decay_analysis.py: per-bin E1/E2/E3/E4 comparison figures + all summary/boxplot/comparison figures
 │   ├── rh_temp_other_analysis.py     # RH, temperature & wind condition analysis
+│   ├── particle_inhalation_dose_analysis.py  # Cumulative inhaled count per event and bin (quantaq and croom series)
+│   ├── particle_inhalation_dose_boxplots.py  # Inhaled count boxplots
+│   ├── calc_beta_starting_values.py  # Table of Lai and Nazaroff beta_lit values per bin
 │   ├── export_event_timeseries.py    # Export per-event predicted Ct for all size bins to CSV (--event N)
 │   ├── export_config_timeseries.py   # Export 1-min avg env/particle time series per config group to Excel
 │   │
-│   │ # Optional Figures
+│   │ # Figures
 │   ├── co2_lambda_source_figure.py   # Per-event λ_outside vs. λ_entry comparison figure with paired t-test
 │   ├── hobo_onset_decay_figures.py   # HOBO temp/RH onset & decay figures, plus per-event pre/post summary
+│   ├── boxplot_event_ranges.py       # E_total boxplots for selected event ranges (mannequin, shower head settings)
 │   │
 │   │ # MODULAIR-PM Fleet Comparison (IAQ&V) — see README section below
 │   ├── moduair_correction_factor.py  # Inter-sensor concentration ratios + 195/813 Deming correction fit
@@ -122,7 +131,12 @@ NIST_EPA_Legionella/
 │   ├── moduair_cave_ratio.py         # Inside sensor (195) vs. position-weighted fleet average (C_room)
 │   └── export_config_timeseries_fleet.py  # Per-sensor variant of export_config_timeseries.py across the fleet
 │
+├── tests/                            # pytest: deposition model, p and beta fit, CO2 zone
+│
 └── docs/                             # Documentation & instrument references
+    ├── data_analysis.md              # Analysis methods (Section 3 draft), current to the code
+    ├── materials_and_methods.md      # Facility, instruments, protocol, change log (Section 2 draft)
+    ├── report_change_log_2026-09-10.md  # Change log for the 2026-09-10 report draft
     ├── Data Analysis.docx            # Data analysis planning notes
     └── pdf_links.md                  # Public download links for instrument manuals and data sheets (not included due to copyright)
 ```
@@ -228,11 +242,39 @@ All plot modules are imported by analysis scripts through `src/plot_utils.py`.
 
 ## Analysis Workflow
 
-The complete data analysis pipeline follows this sequence. To run all steps automatically:
-```bash
+To reproduce every output and figure, run the workflow from the activated project
+environment (each step runs with the same Python interpreter):
+```powershell
+conda activate epa_mh
 python run_analysis_workflow.py
 ```
-Each step's output is logged to `output/logs/<script_name>.log`. Or run steps individually:
+Each step's output is logged to `output/logs/<step_name>.log`. If a step fails, the
+workflow stops and prints the command to resume from that step:
+```powershell
+python run_analysis_workflow.py --start-at particle_decay_analysis
+python run_analysis_workflow.py --list    # print the steps
+```
+
+The workflow runs 20 steps in dependency order:
+
+| # | Step | Needs |
+|---|---|---|
+| 1-3 | `process_quantaq_data`, `process_co2_log`, `process_shower_log` | Raw QuantAQ cache, daily CO2 and shower logs |
+| 4 | `event_registry --force` (runs the CO2 analysis internally for the λ R² exclusion) | Steps 1-3 |
+| 5 | `co2_decay_analysis` (per-event CO2 figures) | Event registry, Aranet4 exports |
+| 6 | `co2_lambda_source_figure` | Step 5 |
+| 7-10 | `moduair_correction_factor`, `moduair_cave_ratio`, `moduair_bin2_timeseries`, `moduair_event_peak_times` | Event registry, fleet chunks (`moduair_pm_chunks`) |
+| 11 | `rh_temp_other_analysis --replot` | Event registry, environmental data |
+| 12 | `hobo_onset_decay_figures` | Event registry, HOBO data |
+| 13 | `particle_decay_analysis` | Steps 4-5, QuantAQ data, fleet chunks |
+| 14-15 | `particle_emission_variant_figures`, `boxplot_event_ranges` | Step 13 (and step 11 for RH annotations) |
+| 16-17 | `particle_inhalation_dose_analysis`, `particle_inhalation_dose_boxplots` | Event registry, fleet chunks; steps 11 and 13 for the boxplots |
+| 18-20 | `export_config_timeseries`, `export_config_timeseries_fleet`, `export_config_timeseries_fleet --c-room` | Event registry, fleet chunks |
+
+Figure scripts write fixed file names and replace earlier copies. To keep a previous
+set, copy `output/plots` to a dated folder before a full run.
+
+Or run steps individually:
 
 > **Data collection is complete.** The experimental campaign ended 2026-07-16
 > (`PROJECT_END_DATE` in `download_quantaq_data.py`), so `download_quantaq_data.py`
@@ -280,13 +322,13 @@ Each step's output is logged to `output/logs/<script_name>.log`. Or run steps in
    | `--entry-stop` | Truncate the decay window at the first point where C_bedroom ≤ C_entry + 50 ppm (falls back to C_outside if entry data is missing) — stops the fit once the remaining decay signal above background is too small to be reliable. Bedroom zone only. |
    | `--co2-zone` | `bed_bath` (default): bathroom CO2 shifted to the bedroom over shower_on − 60 to − 45 min, volume-weighted with the bedroom (36.11 and 16.88 m³), fitted 1 h to 2 h after shower off; events with one working monitor use it alone and are flagged in `co2_monitors`. `bedroom`: bedroom CO2 only, fitted from shower_on + 10 min for 2 h. See `src/co2_zone.py`. |
 
-   `run_analysis_workflow.py` runs this step with `--entry-stop`, which the default `bed_bath` zone ignores. Fits with
+   `--entry-stop` has no effect with the default `bed_bath` zone. Fits with
    R² below `MIN_R_SQUARED` (0.75) are rejected (λ set to NaN); this also drives
    the "Lambda R² less than 0.75" PM-exclusion check in `event_registry.py`.
 
 5. **Environmental Analysis**: Characterize RH, temperature, and wind conditions
    ```bash
-   python scripts/rh_temp_other_analysis.py [--output-dir DIR] [--no-plots] [--max-plot-events N] [--events LIST] [--no-sig-figs]
+   python scripts/rh_temp_other_analysis.py [--output-dir DIR] [--no-plots] [--max-plot-events N] [--events LIST] [--no-sig-figs] [--replot]
    ```
    | Flag | Description |
    |------|-------------|
@@ -295,6 +337,13 @@ Each step's output is logged to `output/logs/<script_name>.log`. Or run steps in
    | `--max-plot-events N` | Limit time series plots to first N events (default: all) |
    | `--events LIST` | Comma-separated event numbers to plot, e.g. `1,3,5` (overrides `--max-plot-events`) |
    | `--no-sig-figs` | Disable significant figure rounding (default: 3 sig figs for files, 2 for figures) |
+   | `--replot` | Redraw per-event time series figures that already exist (default: skip them). The workflow passes this flag |
+
+   Per-event figures are closed after saving, so memory stays flat across all
+   events (before 2026-12-16 they were left open and a full run could exhaust RAM).
+   An event whose exclusion status changed is drawn into its new folder, but its
+   old figure in the other folder (`excluded_events/` or the type folder) is not
+   removed.
 
 6. **Particle Analysis**: Calculate penetration, deposition, and emission rates (requires step 4 results)
    ```bash
@@ -345,7 +394,7 @@ Each step's output is logged to `output/logs/<script_name>.log`. Or run steps in
    | `--output-dir DIR` | Analysis output directory (default: `data_root/output`) |
    | `--no-sig-figs` | Disable significant figure rounding |
 
-9. **Export Config Time Series** *(optional utility)*: Export 1-minute averaged environmental and particle time series per unique test configuration to Excel:
+9. **Export Config Time Series** *(workflow step 18)*: Export 1-minute averaged environmental and particle time series per unique test configuration to Excel:
    ```bash
    python scripts/export_config_timeseries.py [--no-sig-figs]
    ```
@@ -355,17 +404,29 @@ Each step's output is logged to `output/logs/<script_name>.log`. Or run steps in
 
    Produces `output/event_config_timeseries.xlsx` with one sheet per configuration group. Each sheet contains the mean, standard deviation, maximum, and minimum (across replicate events) of bathroom RH/Temp, bath/bed hallway RH/Temp, bedroom RH/Temp, and all 12 OPC-N3 particle bins (0.35–10.0 µm) at 1-minute resolution from shower-on through the 2-hour deposition window. Flow rates in the 4.1–5.6 LPM range (standard and tagged variants) are grouped together; 1.4 LPM and 2.2 LPM events remain separate. A hyperlinked index sheet lists every configuration group with event counts and event numbers.
 
-10. **CO2 Lambda Source Comparison Figure** *(optional utility)*: Build a per-event λ_outside vs. λ_entry comparison figure with a paired t-test (requires step 4 results):
+10. **CO2 Lambda Source Comparison Figure** *(workflow step 6)*: Build a per-event λ_outside vs. λ_entry comparison figure with a paired t-test (requires step 4 results):
     ```bash
     python scripts/co2_lambda_source_figure.py
     ```
     Reads `co2_lambda_summary.csv`; does not recompute λ. Produces `output/plots/co2/co2_lambda_entry_outside.html`.
 
-11. **HOBO Onset/Decay Figures** *(optional utility)*: Build interactive HOBO temp/RH figures restricted to the onset (shower-on to +60 min) and decay (shower-off +60 to +120 min) windows around each event, plus a per-event pre/post summary:
+11. **HOBO Onset/Decay Figures** *(workflow step 12)*: Build interactive HOBO temp/RH figures restricted to the onset (shower-on to +60 min) and decay (shower-off +60 to +120 min) windows around each event, plus a per-event pre/post summary:
     ```bash
     python scripts/hobo_onset_decay_figures.py
     ```
     Produces `output/plots/hobo/hobo_{temp,rh}_onset_decay.html` and `output/plots/hobo/hobo_{temp,rh}_pre_post.html`.
+
+12. **Event-Range Boxplots** *(workflow step 15)*: E_total boxplots comparing selected event ranges (mannequin: 317-327 vs. 329-348 and 295-307 vs. 309-315; shower head settings: 277-281 vs. 283-286 vs. 295-307), 36 °C to 42 °C, outside and entry λ, saved to `results/figures/` (requires step 6 results):
+    ```bash
+    python scripts/boxplot_event_ranges.py
+    ```
+
+13. **Cumulative Inhaled Count** *(workflow steps 16-17)*: Particle count inhaled at 5.0 L/min from shower on to 130 min after, above the 15-minute pre-shower background, per event and bin; two series, MOD-PM-00195 at Bed 1 (`quantaq`, every event) and the fleet C_room (`croom`, 2026-06-03 to 2026-07-16):
+    ```bash
+    python scripts/particle_inhalation_dose_analysis.py
+    python scripts/particle_inhalation_dose_boxplots.py
+    ```
+    Produces `output/inhaled_dose_summary.xlsx` and the inhaled count boxplots under `output/plots/`. The boxplots also read `particle_analysis_summary.xlsx` and `rh_temp_wind_summary.xlsx`.
 
 Each analysis module produces CSV/Excel summaries and optional visualizations in the `output/` directory.
 
@@ -493,20 +554,19 @@ python scripts/co2_decay_analysis.py --no-plot --output-dir /path/to/output
 ```
 
 **Methodology:**
-- Combines three Aranet4 sensor files: Bedroom, Entry, and Outside
+- Combines four Aranet4 sensor files: Bedroom, Bathroom, Entry, and Outside
 - Applies 6-minute rolling average to reduce sensor noise
-- Fixed 2-hour decay analysis window starting at :50 (10 minutes before the shower hour)
+- Default zone (`--co2-zone bed_bath`, `src/co2_zone.py`): the bathroom series is shifted by the bedroom minus bathroom mean over shower_on − 60 to − 45 min, then volume-weighted with the bedroom (36.11 and 16.88 m³); with only one working monitor, that monitor is used and the event is flagged in `co2_monitors`. Decay window: 1 h to 2 h after shower off
+- `--co2-zone bedroom`: bedroom CO2 only, 2-hour window from shower_on + 10 min; only here does `--entry-stop` truncate the window at the first point where C_bedroom ≤ C_entry + 50 ppm (falls back to C_outside if entry data is missing)
 - Three source concentration methods for uncertainty: λ_average (mean of outside + entry), λ_outside, λ_entry
-- Calculates λ via linear regression of the log-transformed decay:
+- Calculates λ via linear regression of the log-transformed decay, forced through the origin:
   y = −ln[(C(t) − C_avg) / (C₀ − C_avg)], λ = slope of y vs. time
+- A fit is skipped when C₀ − C_avg < 50 ppm or fewer than 10 points fall in the window
 - Fits with R² below `MIN_R_SQUARED` (0.75) are rejected (λ set to NaN); this also
   drives the "Lambda R² less than 0.75" PM-analysis exclusion check in `event_registry.py`
-- Optional `--entry-stop` truncates the decay window at the first point where
-  C_bedroom ≤ C_entry + 50 ppm (falls back to C_outside if entry data is missing);
-  `run_analysis_workflow.py` always runs with this flag
 
 **Output Files:**
-- `output/co2_lambda_summary.csv` - Per-event lambda results
+- `output/co2_lambda_summary.csv` - Per-event lambda results, with `co2_zone`, `co2_monitors`, and `bath_offset_ppm`
 - `output/co2_lambda_overall_summary.csv` - Overall statistics
 - `output/plots/event_figures/co2_decay/event_NN-testname_co2_decay.png` - Individual event decay plots with shower ON/OFF markers
 - `output/plots/lambda_summary.png` - Summary bar chart of λ values
@@ -554,7 +614,7 @@ volume:
 | E(t)1 | `bin{n}_outside_*` | λ_outside | primary (raw C_bed1(t) / fleet C_room(t)) | 36.1086 m³ (bedroom) |
 | E(t)2 | `bin{n}_entry_*` | λ_entry | primary (same as E1) | 36.1086 m³ |
 | E(t)3 | `bin{n}_adjusted_*` | λ_outside | adjusted (ratio-corrected C_adjusted_room(t)) | 36.1086 m³ |
-| E(t)4 | `bin{n}_bathroom_*` | λ_outside | primary (same as E1) | 54.5868 m³ (bedroom + bathroom) |
+| E(t)4 | `bin{n}_bathroom_*` | λ_outside | primary (same as E1) | 52.9903 m³ (bedroom + bathroom) |
 
 E1 is the value the ~45 water-temp/spray-pattern/door/etc. boxplots and
 comparison figures use. E2 brackets E1 against the entry-zone λ estimate. E3
@@ -585,7 +645,7 @@ Two series are built, both sharing the same fleet-period replacement:
   ratio curve for. Outside any event's window, the adjusted series is left raw.
 
   E3 fits its own penetration factor and loss rate (step 2) on the adjusted
-  series. `particle_emission_variant_figures.py` (workflow step 7) plots β and E per
+  series. `particle_emission_variant_figures.py` (workflow step 14) plots β and E per
   bin, per comparison pair, with a vertical line at 2026-06-03 marking this
   cutover.
 
@@ -635,7 +695,7 @@ every event regardless of flow rate.
   - *Emission panels (×3):* Bins 0–2, 3–6, and 7–11; per-step E_t as faint lines; E_mean as dashed horizontal line; emission R² annotation; x-axes match concentration panel
 - `output/plots/event_figures/excluded_events/` - Figures for duration-excluded (water-temperature-testing) events
 
-**Output Files (`particle_emission_variant_figures.py`, workflow step 7):**
+**Output Files (`particle_emission_variant_figures.py`, workflow step 14):**
 
 Reads `particle_analysis_summary.xlsx`'s `all_results` sheet; does not
 recompute p, β, or E. The boxplot/comparison figures below only include events
@@ -735,7 +795,7 @@ reference.
 `src/particle_room_correction.py` to build the room-corrected "inside" concentration
 the main particle pipeline analyzes (see the room-concentration correction note under
 [Particle Decay & Emission Analysis](#particle-decay--emission-analysis)). That means
-`particle_decay_analysis.py` (workflow step 6) now also requires the `moduair_pm_chunks`
+`particle_decay_analysis.py` (workflow step 13) now also requires the `moduair_pm_chunks`
 share below to be reachable — but it does not require running `moduair_cave_ratio.py`
 as a script first.
 
