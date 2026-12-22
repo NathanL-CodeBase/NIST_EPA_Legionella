@@ -22,20 +22,33 @@ first, then this script.
 Style matches the shared MODULAIR Bokeh figures (1600x800, 12pt, no title,
 click-to-hide legend, hover enabled) via src.plot_style.style_moduair_figure.
 
+A static version for the report (Fig. 13) is written with --png: matplotlib,
+600 dpi, outside source as Wong orange circles and entry source as Wong blue
+squares, matching the p and beta time series figures
+(scripts/particle_parameter_timeseries_figures.py).
+
 Output Files:
     output/plots/co2/co2_lambda_entry_outside.html
+    output/plots/co2/<date>_air_change_rate_timeseries.png   (--png)
 
 Author: Nathan Lima
 Institution: National Institute of Standards and Technology (NIST)
 Created: 2026-09-15
 Update log:
     2026-09-15  Initial version.
+    2026-12-22  Added the static 600 dpi PNG (--png, --date, --no-html) for
+        report Fig. 13, regenerated with the bed_bath zone lambda.
 """
 
 import argparse
 import sys
 from pathlib import Path
 
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.dates as mdates  # noqa: E402
+import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np
 import pandas as pd
 from bokeh.layouts import column as bokeh_column
@@ -50,6 +63,7 @@ import src.sig_figs as sf  # noqa: E402
 from src.data_paths import get_data_root  # noqa: E402
 from src.plot_style import SENSOR_COLORS, style_moduair_figure  # noqa: E402
 from src.plot_style import MODUAIR_FIGURE_WIDTH, MODUAIR_TEXT_PT  # noqa: E402
+from src.plot_style import apply_style  # noqa: E402
 
 # =============================================================================
 # Configuration
@@ -344,6 +358,54 @@ def make_figure(df: pd.DataFrame, output_path: Path) -> None:
 # =============================================================================
 
 
+# Static report figure: Wong (2011) colors and markers shared with the p and
+# beta time series figures
+STATIC_STYLE = {
+    "outside": {"label": "λ$_{out}$", "color": "#E69F00", "marker": "o"},
+    "entry": {"label": "λ$_{entry}$", "color": "#0072B2", "marker": "s"},
+}
+STATIC_NAME = "{date}_air_change_rate_timeseries.png"
+STATIC_DPI = 600
+
+
+def make_static_figure(df: pd.DataFrame, output_path: Path) -> None:
+    """
+    Write the static per-event lambda time series used as report Fig. 13.
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+        Summary from load_summary. Lambda values that failed the R2 gate, and
+        all excluded events, are NaN and are not drawn.
+    output_path : Path
+        PNG path. The function refuses to overwrite an existing file.
+    """
+    if output_path.exists():
+        raise FileExistsError(f"{output_path} exists; pass a different --date")
+    apply_style()
+    fig, ax = plt.subplots(figsize=(12, 6))
+    for key in ("outside", "entry"):
+        spec, style = SOURCES[key], STATIC_STYLE[key]
+        val = df[spec["mean_col"]]
+        se = df[spec["std_col"]]
+        ok = val.notna()
+        ax.errorbar(
+            df.loc[ok, SHOWER_ON_COL], val[ok], yerr=se[ok], fmt=style["marker"],
+            color=style["color"], markersize=5, capsize=2, elinewidth=0.8,
+            label=f"{style['label']} (n = {int(ok.sum())})",
+        )
+    ax.set_xlabel("Shower start date (2026)")
+    ax.set_ylabel("Air change rate λ (h$^{-1}$)")
+    ax.set_ylim(bottom=0)
+    ax.xaxis.set_major_locator(mdates.MonthLocator())
+    ax.xaxis.set_major_formatter(mdates.DateFormatter("%m/%d"))
+    ax.legend(loc="upper right", fontsize=12)
+    fig.tight_layout()
+    fig.savefig(output_path, dpi=STATIC_DPI)
+    plt.close(fig)
+    print(f"  Static figure: {output_path}")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="CO2 air-change rate by source concentration (entry vs outside)"
@@ -358,6 +420,12 @@ def main() -> None:
             "co2_decay_analysis.py)"
         ),
     )
+    parser.add_argument("--png", action="store_true",
+                        help="Also write the static 600 dpi PNG for the report")
+    parser.add_argument("--no-html", action="store_true",
+                        help="Skip the interactive HTML figure")
+    parser.add_argument("--date", default=pd.Timestamp.today().strftime("%Y-%m-%d"),
+                        help="ISO date prefix for the PNG filename")
     args = parser.parse_args()
 
     output_dir = (
@@ -384,8 +452,11 @@ def main() -> None:
     figure_dir.mkdir(parents=True, exist_ok=True)
     output_path = figure_dir / FIGURE_NAME
 
-    print("\nBuilding figure...")
-    make_figure(df, output_path)
+    if not args.no_html:
+        print("\nBuilding figure...")
+        make_figure(df, output_path)
+    if args.png:
+        make_static_figure(df, figure_dir / STATIC_NAME.format(date=args.date))
 
     print("\n" + "=" * 70)
     print("Done")

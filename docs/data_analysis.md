@@ -45,6 +45,7 @@ All five are driven by a unified event registry (Section 3.2) that assigns a con
 | `src/particle_emission_variants.py` | The four emission-rate variants E(t)1 to E(t)4 |
 | `src/particle_results_export.py` | `particle_analysis_summary.xlsx`, including the Table 6 sheet |
 | `scripts/particle_emission_variant_figures.py` | Summary, boxplot, and E1 against E3/E4 figures |
+| `scripts/particle_parameter_timeseries_figures.py` | p and β time series per bin, λ_out and λ_entry (report Figs. 14 and 15) |
 | `scripts/particle_inhalation_dose_analysis.py`, `src/inhalation_dose.py` | Cumulative inhaled count |
 | `scripts/particle_inhalation_dose_boxplots.py` | Inhaled count boxplots |
 | `scripts/export_config_timeseries_fleet.py` | Per-sensor and C_room config time-series exports |
@@ -485,6 +486,7 @@ Water temperature groupings in boxplots include only baseline configurations, me
 | `co2_decay_analysis.py` | `plots/event_figures/co2_decay/event_NN-*.png` | Per-event CO₂ concentration and decay fit |
 | `co2_decay_analysis.py` | `plots/air_change_rate_boxplot.png` | λ by water temperature, baseline configurations |
 | `co2_lambda_source_figure.py` | `plots/co2/co2_lambda_entry_outside.html` | λ_entry against λ_out |
+| `co2_lambda_source_figure.py --png` | `plots/co2/<date>_air_change_rate_timeseries.png` | λ_out and λ_entry against shower start date, 600 dpi (report Fig. 13) |
 | `moduair_correction_factor.py` | `moduair_correction_195_813_fit_jun04_jul16.csv` | Per-bin Deming fit of 813 against 195: slope, intercept, standard errors |
 | `moduair_correction_factor.py` | `moduair_correction_factor_ratios_jun04_jul16.csv` | The three diagnostic ratios per bin |
 | `moduair_correction_factor.py` | `moduair_correction_factor_summary_jun04_jul16.csv` | Ratio summary statistics |
@@ -499,6 +501,7 @@ Water temperature groupings in boxplots include only baseline configurations, me
 | `particle_decay_analysis.py` | `particle_analysis_summary.xlsx` | Sheets `all_results`, `run_info` (fit mode, windows, bounds, start date), `p_penetration`, `beta_deposition`, `steady_state_ratio`, `table6`, `beta_r_squared`, `E_emission`, `E_total_particles`, `E_r_squared`, `peak_comparison` |
 | `particle_decay_analysis.py` | `plots/event_figures/pm_decay/event_NN-*.png` | Per-event measured and predicted concentration with emission panels (E(t)1) |
 | `particle_emission_variant_figures.py` | `plots/*.html`, `plots/*.png` | Summary, boxplot, and E1 against E3/E4 figures |
+| `particle_parameter_timeseries_figures.py` | `plots/parameter_timeseries/<date>_{beta_loss,penetration}_timeseries_bin{N}_*.png` | β and p against shower start date for bins 0 to 7, 600 dpi; hollow markers are fits on a bound |
 | `particle_inhalation_dose_analysis.py` | `inhaled_dose_summary.xlsx` | Per-event, per-bin cumulative inhaled count, quantaq and croom series |
 | `particle_inhalation_dose_boxplots.py` | `plots/*.png` | Inhaled count boxplots |
 | `export_config_timeseries_fleet.py` | `output/event_config_timeseries_fleet/MOD-PM-<sn>/*.xlsx` | Per-monitor aggregated and raw config time series |
