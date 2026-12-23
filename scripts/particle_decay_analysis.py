@@ -19,13 +19,19 @@ variants, each fixing a full combination of air-change-rate source, concentratio
 series, and control volume, per the report's Table 7 / Equation 10:
 
     E(t)1 (bin{n}_outside_*):  lambda_outside, primary concentration series,
-        36.1086 m3 (bedroom). The primary reported value.
-    E(t)2 (bin{n}_entry_*):    lambda_entry, primary series, 36.1086 m3.
+        52.9903 m3 (bedroom plus bathroom zone; 36.1086 m3 with
+        --aerosol-zone bedroom). The primary reported value.
+    E(t)2 (bin{n}_entry_*):    lambda_entry, primary series, same volume.
         Brackets E(t)1 against the entry-zone CO2 air-change-rate estimate.
     E(t)3 (bin{n}_adjusted_*): lambda_outside, ratio-corrected concentration
         series, 36.1086 m3. Pre-cutover (single-monitor) events only.
-    E(t)4 (bin{n}_bathroom_*): lambda_outside, primary series, 52.9903 m3
-        (bedroom + bathroom). Reuses E(t)1's beta_other (volume-independent).
+    E(t)4 (bin{n}_bathroom_*): lambda_outside, primary series, the other
+        volume (36.1086 m3 by default). Reuses E(t)1's beta_other
+        (volume-independent).
+
+The primary concentration series is C_zone, the bedroom plus bathroom zone
+(report Eq. 1; src/particle_room_correction.py), for events from 2026-06-26
+01:00, and the bedroom-only C_room before that (aerosol_monitors column).
 
 E(t)1 and E(t)2 (outside/entry) are the values consumed by the ~45 downstream
 water-temp/spray-pattern/door/etc. boxplots and comparison figures
@@ -241,6 +247,11 @@ Update log:
         the 1-2 h decay with p = 1, then p from the 6 h before shower on with
         beta held. Moved the Excel export (table6, save_results) to
         src/particle_results_export.py.
+    2026-12-23  --aerosol-zone bed_bath (default): primary series is C_zone
+        (report Eq. 1) for events from 2026-06-26 01:00, C_room before, and
+        the E1/E2 control volume is 52.9903 m3 (E4 36.1086 m3). all_results
+        carries aerosol_zone and aerosol_monitors; run_info records the zone,
+        bathroom monitor start, event counts and volumes.
 """
 
 import sys
@@ -299,7 +310,17 @@ from src.particle_data_loader import (  # noqa: E402
 )
 from src.particle_emission_variants import analyze_event_all_bins  # noqa: E402
 from src.particle_results_export import save_results  # noqa: E402
-from src.particle_room_correction import build_corrected_inside_data  # noqa: E402
+from functools import partial  # noqa: E402
+
+from src.particle_emission_variants import zone_volumes  # noqa: E402
+from src.particle_room_correction import (  # noqa: E402
+    AEROSOL_ZONE_MODES,
+    BATH_LIVE_FROM,
+    DEFAULT_AEROSOL_ZONE,
+    aerosol_monitors_for,
+    build_corrected_inside_data,
+    build_raw_inside_data,
+)
 
 # =============================================================================
 # User-Configurable: Outdoor PM Overlay
@@ -343,6 +364,7 @@ def run_particle_analysis(
     apply_sig_figs: bool = True,
     start_date: Optional[str] = ANALYSIS_START_DATE,
     fit_window_mode: str = DEFAULT_FIT_WINDOW,
+    aerosol_zone: str = DEFAULT_AEROSOL_ZONE,
 ) -> pd.DataFrame:
     """
     Run the complete particle decay and emission analysis.
@@ -373,8 +395,9 @@ def run_particle_analysis(
     print("Particle Decay & Emission Analysis")
     print("Numerical Approach - Twelve Particle Size Bins, Four Emission Variants")
     print("=" * 80)
-    print(f"Bedroom volume (E1/E2/E3): {BEDROOM_VOLUME_M3} m^3")
-    print(f"Bedroom+bathroom volume (E4): {BEDROOM_BATHROOM_VOLUME_M3} m^3")
+    primary_volume, alt_volume = zone_volumes(aerosol_zone)
+    print(f"Aerosol zone: {aerosol_zone} (bathroom monitor from {BATH_LIVE_FROM})")
+    print(f"Control volume E1/E2: {primary_volume} m^3; E4: {alt_volume} m^3; E3: {BEDROOM_VOLUME_M3} m^3")
     print(f"Time step: {TIME_STEP_MINUTES} minute(s)")
     print(f"Deposition window: {DEPOSITION_WINDOW_HOURS} hour(s) after shower")
     pre_text = f"{PRE_SHOWER_FIT_HOURS:g} h before shower on to shower on"
@@ -450,10 +473,15 @@ def run_particle_analysis(
     # variants (E1/E2/E4); particle_data_adjusted is the ratio-corrected
     # series (C_adjusted_room(t) pre-cutover) feeding the adjusted variant
     # (E3) only. See src/particle_emission_variants.py.
-    particle_data = load_and_merge_quantaq_data(events)
-    particle_data_adjusted = load_and_merge_quantaq_data(
-        events, inside_builder=build_corrected_inside_data
+    particle_data = load_and_merge_quantaq_data(
+        events, inside_builder=partial(build_raw_inside_data, aerosol_zone=aerosol_zone)
     )
+    particle_data_adjusted = load_and_merge_quantaq_data(
+        events, inside_builder=partial(build_corrected_inside_data, aerosol_zone=aerosol_zone)
+    )
+    n_both = sum(aerosol_monitors_for(e["shower_on"], aerosol_zone) == "both" for e in events)
+    print(f"Aerosol monitors: {n_both} events with bedroom and bathroom, "
+          f"{len(events) - n_both} bedroom only")
 
     # Print event matching summary
     print("\nEvent Matching Summary:")
@@ -581,6 +609,7 @@ def run_particle_analysis(
             lambda_outside,
             lambda_entry,
             fit_window_mode=fit_window_mode,
+            aerosol_zone=aerosol_zone,
         )
         results.append(result)
 
@@ -655,6 +684,12 @@ def run_particle_analysis(
         "decay_r2_threshold": DECAY_R2_THRESHOLD,
         "p_bounds": "0 to 1",
         "beta_bounds": f"{BETA_LOWER_FACTOR:g}*beta_lit to {BETA_UPPER_FACTOR:g}*beta_lit",
+        "aerosol_zone": aerosol_zone,
+        "bathroom_monitor_from": str(BATH_LIVE_FROM),
+        "events_aerosol_both": int((results_df.get("aerosol_monitors") == "both").sum())
+        if "aerosol_monitors" in results_df else 0,
+        "volume_E1_E2_m3": primary_volume,
+        "volume_E4_m3": alt_volume,
     }
     save_results(results_df, output_dir, run_info)
 
@@ -753,6 +788,14 @@ def main():
         action="store_true",
         help="Analyze every event, ignoring --start-date",
     )
+    parser.add_argument(
+        "--aerosol-zone",
+        choices=AEROSOL_ZONE_MODES,
+        default=DEFAULT_AEROSOL_ZONE,
+        help="bed_bath (default): bedroom plus bathroom C_zone (report Eq. 1) from "
+        f"{BATH_LIVE_FROM:%Y-%m-%d %H:%M}, C_room before, control volume 52.9903 m3; "
+        "bedroom: bedroom-only C_room and 36.1086 m3",
+    )
 
     args = parser.parse_args()
 
@@ -764,6 +807,7 @@ def main():
         apply_sig_figs=not args.no_sig_figs,
         start_date=None if args.all_events else args.start_date,
         fit_window_mode=args.fit_window,
+        aerosol_zone=args.aerosol_zone,
     )
 
 

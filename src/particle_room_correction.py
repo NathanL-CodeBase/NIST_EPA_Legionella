@@ -47,7 +47,27 @@ Two series, both sharing the same fleet-period replacement:
       uncorrected. Feeds the E(t)3 emission-rate variant only, and only for
       pre-cutover (single-monitor) events.
 
+Aerosol zone (Equation 1 of the report, from 2026-12-23)
+--------------------------------------------------------
+With aerosol_zone="bed_bath" (default) the fleet-period series is the
+bedroom plus bathroom zone concentration
+
+    C_zone = (V_bed * C_room + V_bath * C_bath) / (V_bed + V_bath)
+
+with V_bed = 36.1086 m3, V_bath = 16.8817 m3, C_room the position-weighted
+bedroom average and C_bath the Middle Bathroom monitor (MOD-PM-00555). The
+bathroom monitor counts only from BATH_LIVE_FROM (2026-06-26 01:00), so:
+    - events with shower_on >= BATH_LIVE_FROM use C_zone for every minute of
+      their analysis window; minutes where MOD-PM-00555 is missing, or that
+      fall before BATH_LIVE_FROM (the start of event 316's 6 h pre-shower p
+      window), are NaN, with no fallback to C_room;
+    - earlier events use the bedroom-only C_room and are flagged
+      aerosol_monitors = "bedroom_only" (aerosol_monitors_for), the same way
+      the CO2 zone flags single-monitor events in co2_monitors.
+aerosol_zone="bedroom" keeps the earlier bedroom-only C_room everywhere.
+
 Key Functions:
+    - aerosol_monitors_for: "both" or "bedroom_only" for one event.
     - get_water_temp_bucket: Map a water-temp code to one of the three ratio
       buckets.
     - build_raw_inside_data: Build the raw "inside" DataFrame (C_bed1(t)
@@ -83,6 +103,9 @@ Update log:
     2026-09-23  Added build_croom_data (standalone fleet-only C_room(t),
         not blended with the raw sensor) for
         scripts/particle_inhalation_dose_analysis.py.
+    2026-12-23  Added the bedroom plus bathroom aerosol zone (report Eq. 1):
+        aerosol_zone argument on every builder (default "bed_bath"),
+        BATH_SN, BATH_LIVE_FROM, AEROSOL_ZONE_MODES, aerosol_monitors_for.
 """
 
 from typing import Dict, List, Optional
@@ -100,6 +123,72 @@ from src.particle_calculations import DEPOSITION_WINDOW_HOURS, PARTICLE_BINS
 # Fleet co-location window, matching scripts.moduair_cave_ratio DEFAULT_START/END.
 ROOM_CUTOVER = pd.Timestamp("2026-06-03 00:00:00")
 FLEET_END = pd.Timestamp("2026-07-16 23:59:59")
+
+# Aerosol zone for the indoor concentration (report Eq. 1). "bed_bath" uses
+# C_zone where the bathroom monitor counts; "bedroom" is the earlier C_room.
+AEROSOL_ZONE_MODES = ("bed_bath", "bedroom")
+DEFAULT_AEROSOL_ZONE = "bed_bath"
+# Middle Bathroom monitor and the time it counts from. It logged earlier, but
+# its readings before this time do not track the showers the way they do
+# after it (peaks of 0.7 to 1.1 #/cm3 in bin 2 from 2026-06-22 15:00 against
+# 2.1 to 3.6 #/cm3 from 2026-06-26); its location then is unconfirmed.
+BATH_SN = "00555"
+BATH_LIVE_FROM = pd.Timestamp("2026-06-26 01:00:00")
+# Window before shower_on that an event's p fit reads (PRE_SHOWER_FIT_HOURS)
+EVENT_PRE_WINDOW = pd.Timedelta(hours=6)
+
+
+def aerosol_monitors_for(shower_on, aerosol_zone: str = DEFAULT_AEROSOL_ZONE) -> str:
+    """
+    Flag whether an event's indoor concentration includes the bathroom.
+
+    Parameters
+    ----------
+    shower_on : datetime
+        Event shower start.
+    aerosol_zone : str
+        "bed_bath" or "bedroom".
+
+    Returns
+    -------
+    str
+        "both" when the event uses C_zone (bed_bath mode, shower_on at or
+        after BATH_LIVE_FROM), otherwise "bedroom_only".
+    """
+    if aerosol_zone == "bed_bath" and pd.notna(shower_on) and shower_on >= BATH_LIVE_FROM:
+        return "both"
+    return "bedroom_only"
+
+
+def _zone_series(cave: pd.DataFrame, aerosol_zone: str, min_quants: int) -> pd.Series:
+    """
+    Indoor reference concentration for one bin from a compute_room_frame table.
+
+    bed_bath: C_zone from BATH_LIVE_FROM on and C_room before it; bedroom:
+    C_room throughout. Both are NaN where min_quants or fewer bedroom fleet
+    monitors report.
+    """
+    if aerosol_zone not in AEROSOL_ZONE_MODES:
+        raise ValueError(f"aerosol_zone must be one of {AEROSOL_ZONE_MODES}, got {aerosol_zone!r}")
+    ref = cave["C_room"] if aerosol_zone == "bedroom" else cave["C_zone"]
+    return ref.where(cave["n_sensors"] > min_quants)
+
+
+def _blank_pre_live_minutes(frame: pd.DataFrame, events: List[Dict], aerosol_zone: str) -> None:
+    """
+    For events that use C_zone, set analysis-window minutes before
+    BATH_LIVE_FROM to NaN so one event never mixes C_room and C_zone.
+    """
+    if aerosol_zone != "bed_bath":
+        return
+    for event in events:
+        shower_on = event.get("shower_on")
+        if aerosol_monitors_for(shower_on, aerosol_zone) != "both":
+            continue
+        start = shower_on - EVENT_PRE_WINDOW
+        if start < BATH_LIVE_FROM:
+            mask = (frame.index >= start) & (frame.index < BATH_LIVE_FROM)
+            frame.loc[mask, :] = np.nan
 
 
 def get_water_temp_bucket(water_temp_code: str) -> Optional[str]:
@@ -170,7 +259,9 @@ def _ratio_at_minutes(curve: pd.Series, minutes: np.ndarray) -> np.ndarray:
 # =============================================================================
 
 
-def _build_inside_data(events: List[Dict], apply_pre_cutover_ratio: bool) -> pd.DataFrame:
+def _build_inside_data(
+    events: List[Dict], apply_pre_cutover_ratio: bool, aerosol_zone: str = DEFAULT_AEROSOL_ZONE
+) -> pd.DataFrame:
     """
     Build an "inside" particle concentration series, with the fleet-period
     replacement always applied and the pre-cutover per-event ratio correction
@@ -196,6 +287,9 @@ def _build_inside_data(events: List[Dict], apply_pre_cutover_ratio: bool) -> pd.
         If True, apply the per-event, water-temp-bucketed ratio correction to
         MOD-PM-00195 before 2026-06-03. If False, leave that segment as the
         raw MOD-PM-00195 reading.
+    aerosol_zone : str
+        "bed_bath" (C_zone, report Eq. 1) or "bedroom" (C_room); see the
+        module docstring.
 
     Returns
     -------
@@ -227,8 +321,9 @@ def _build_inside_data(events: List[Dict], apply_pre_cutover_ratio: bool) -> pd.
     print(f"\nBuilding inside concentration [{label} pre-cutover + C_room fleet period]...")
     print("  Loading MODULAIR-PM fleet data for room-concentration correction...")
     available = set(list_available_sensors("raw"))
-    wanted = [sn for sn in (FLEET_SNS + [TARGET_SN]) if sn in available]
+    wanted = [sn for sn in (FLEET_SNS + [TARGET_SN, BATH_SN]) if sn in available]
     fleet = load_fleet_bins(wanted, start=ROOM_CUTOVER, end=FLEET_END)
+    print(f"  Aerosol zone: {aerosol_zone}")
     if TARGET_SN not in fleet:
         print(
             "  [WARN] MODULAIR-PM fleet data unavailable; inside concentration "
@@ -281,8 +376,7 @@ def _build_inside_data(events: List[Dict], apply_pre_cutover_ratio: bool) -> pd.
             continue
 
         # Fleet period: full continuous replacement, masked to the >8-sensor filter.
-        c_room = cave["C_room"].where(cave["n_sensors"] > MIN_QUANTS)
-        fleet_frame[bin_col] = c_room.reindex(fleet_index)
+        fleet_frame[bin_col] = _zone_series(cave, aerosol_zone, MIN_QUANTS).reindex(fleet_index)
 
         if not apply_pre_cutover_ratio:
             continue
@@ -306,13 +400,16 @@ def _build_inside_data(events: List[Dict], apply_pre_cutover_ratio: bool) -> pd.
             raw_vals = corrected.loc[idx, bin_col].to_numpy(dtype=float)
             corrected.loc[idx, bin_col] = raw_vals * ratio_vals
 
+    _blank_pre_live_minutes(fleet_frame, events, aerosol_zone)
     pre_part = corrected[corrected.index < ROOM_CUTOVER]
     post_fleet_part = corrected[corrected.index > FLEET_END]
     result = pd.concat([pre_part, fleet_frame, post_fleet_part]).sort_index()
     return result.reset_index().rename(columns={"index": "datetime"})
 
 
-def build_corrected_inside_data(events: List[Dict]) -> pd.DataFrame:
+def build_corrected_inside_data(
+    events: List[Dict], aerosol_zone: str = DEFAULT_AEROSOL_ZONE
+) -> pd.DataFrame:
     """
     Build the ratio-corrected "inside" particle concentration series
     (C_adjusted_room(t) pre-cutover, C_room(t) during the fleet period).
@@ -330,12 +427,15 @@ def build_corrected_inside_data(events: List[Dict]) -> pd.DataFrame:
     pd.DataFrame
         Columns datetime, opc_bin0..opc_bin11.
     """
-    return _build_inside_data(events, apply_pre_cutover_ratio=True)
+    return _build_inside_data(events, apply_pre_cutover_ratio=True, aerosol_zone=aerosol_zone)
 
 
-def build_croom_data() -> pd.DataFrame:
+def build_croom_data(aerosol_zone: str = DEFAULT_AEROSOL_ZONE) -> pd.DataFrame:
     """
-    Build the standalone C_room(t) position-weighted MODULAIR-PM fleet average.
+    Build the standalone fleet-average indoor series: C_zone(t) from
+    BATH_LIVE_FROM on and C_room(t) before it ("bed_bath", default), or the
+    bedroom-only C_room(t) throughout ("bedroom"). The function name is kept
+    for its callers; the series is the zone concentration in bed_bath mode.
 
     Unlike build_raw_inside_data/build_corrected_inside_data, this does not
     blend with the raw MOD-PM-00195 reading outside the fleet window -- it
@@ -366,8 +466,9 @@ def build_croom_data() -> pd.DataFrame:
 
     print("\nBuilding standalone C_room(t) fleet-average concentration...")
     available = set(list_available_sensors("raw"))
-    wanted = [sn for sn in (FLEET_SNS + [TARGET_SN]) if sn in available]
+    wanted = [sn for sn in (FLEET_SNS + [TARGET_SN, BATH_SN]) if sn in available]
     fleet = load_fleet_bins(wanted, start=ROOM_CUTOVER, end=FLEET_END)
+    print(f"  Aerosol zone: {aerosol_zone}")
     if TARGET_SN not in fleet:
         print("  [WARN] MODULAIR-PM fleet data unavailable; C_room left all-NaN.")
         return fleet_frame.reset_index()
@@ -379,13 +480,14 @@ def build_croom_data() -> pd.DataFrame:
         if cave.empty:
             print(f"  [WARN] Bin {bin_num}: no fleet data; C_room left NaN.")
             continue
-        c_room = cave["C_room"].where(cave["n_sensors"] > MIN_QUANTS)
-        fleet_frame[bin_col] = c_room.reindex(fleet_index)
+        fleet_frame[bin_col] = _zone_series(cave, aerosol_zone, MIN_QUANTS).reindex(fleet_index)
 
     return fleet_frame.reset_index()
 
 
-def build_raw_inside_data(events: List[Dict]) -> pd.DataFrame:
+def build_raw_inside_data(
+    events: List[Dict], aerosol_zone: str = DEFAULT_AEROSOL_ZONE
+) -> pd.DataFrame:
     """
     Build the raw "inside" particle concentration series (uncorrected
     C_bed1(t) pre-cutover, C_room(t) during the fleet period).
@@ -403,4 +505,4 @@ def build_raw_inside_data(events: List[Dict]) -> pd.DataFrame:
     pd.DataFrame
         Columns datetime, opc_bin0..opc_bin11.
     """
-    return _build_inside_data(events, apply_pre_cutover_ratio=False)
+    return _build_inside_data(events, apply_pre_cutover_ratio=False, aerosol_zone=aerosol_zone)

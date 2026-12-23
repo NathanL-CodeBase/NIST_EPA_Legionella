@@ -9,16 +9,25 @@ combinations below (the report's Table 7 / Equation 10), rather than
 committing to one set of inputs. Used by scripts/particle_decay_analysis.py;
 not run directly.
 
-    Variant   Lambda / beta source   Concentration series         Volume
-    -------   ---------------------  ----------------------------  -----------
-    E(t)1     lambda_outside          primary (raw C_bed1(t) /      36.1086 m3
-              (bin{n}_outside_*)      C_room(t))                    (bedroom)
-    E(t)2     lambda_entry            primary (same series as E1)   36.1086 m3
+    Variant   Lambda / beta source   Concentration series         Volume (bed_bath / bedroom)
+    -------   ---------------------  ----------------------------  ---------------------------
+    E(t)1     lambda_outside          primary (C_zone(t), or        52.9903 / 36.1086 m3
+              (bin{n}_outside_*)      C_room(t) when flagged
+                                      bedroom_only)
+    E(t)2     lambda_entry            primary (same series as E1)   52.9903 / 36.1086 m3
               (bin{n}_entry_*)
     E(t)3     lambda_outside          adjusted (ratio-corrected      36.1086 m3
               (bin{n}_adjusted_*)     C_adjusted_room(t))
-    E(t)4     lambda_outside          primary (same series as E1)   52.9903 m3
-              (bin{n}_bathroom_*)                                   (+bathroom)
+    E(t)4     lambda_outside          primary (same series as E1)   36.1086 / 52.9903 m3
+              (bin{n}_bathroom_*)                                   (the other volume)
+
+With aerosol_zone="bed_bath" (default, from 2026-12-23) the primary volume is
+the bedroom plus bathroom zone, matching C_zone (report Eq. 1) and the
+bedroom plus bathroom CO2 lambda; bin{n}_bathroom_* then holds the
+bedroom-volume sensitivity case. The prefix is kept for the downstream
+readers. Events flagged aerosol_monitors = "bedroom_only" (before
+2026-06-26 01:00) use C_room as the zone concentration with the same
+volumes, as the CO2 zone uses one monitor when the other is missing.
 
 The "primary" and "adjusted" concentration series are built by
 src.particle_room_correction.build_raw_inside_data and
@@ -41,7 +50,7 @@ skip_reason noting the restriction.
 
 E(t)4 does not refit p or beta: the fit has no volume term, so E(t)4 reuses
 E(t)1's p, beta_other, and peak_time, and only reruns
-calculate_emission_rate/calculate_ct_prediction with the larger volume.
+calculate_emission_rate/calculate_ct_prediction with the other volume.
 
 Key Functions:
     - analyze_event_all_bins: Compute all four variants, all twelve bins, for
@@ -69,6 +78,9 @@ Update log:
         p = 1, then p from the pre-shower period with beta held
         (fit_beta_then_p). The fit is passed to _compute_variant as a
         callable from _make_fitter. Added the p_n_points result key.
+    2026-12-23  aerosol_zone argument: "bed_bath" (default) uses 52.9903 m3
+        for E(t)1 and E(t)2 and 36.1086 m3 for E(t)4; "bedroom" keeps the
+        earlier volumes. Results carry aerosol_zone and aerosol_monitors.
 """
 
 from datetime import timedelta
@@ -91,7 +103,18 @@ from src.particle_calculations import (
     fit_beta_then_p,
     fit_p_beta,
 )
-from src.particle_room_correction import ROOM_CUTOVER
+from src.particle_room_correction import (
+    DEFAULT_AEROSOL_ZONE,
+    ROOM_CUTOVER,
+    aerosol_monitors_for,
+)
+
+
+def zone_volumes(aerosol_zone: str) -> Tuple[float, float]:
+    """(primary volume for E1/E2, alternate volume for E4) in m3 for a zone mode."""
+    if aerosol_zone == "bed_bath":
+        return BEDROOM_BATHROOM_VOLUME_M3, BEDROOM_VOLUME_M3
+    return BEDROOM_VOLUME_M3, BEDROOM_BATHROOM_VOLUME_M3
 
 # =============================================================================
 # Variant Bookkeeping
@@ -372,9 +395,10 @@ def _compute_bathroom_variant(
     lambda_outside: float,
     p_outside: float,
     beta_outside: float,
+    volume_m3: float = BEDROOM_BATHROOM_VOLUME_M3,
 ) -> None:
     """
-    Compute E(t)4 (bathroom-included volume) for one bin, reusing the outside
+    Compute E(t)4 (the alternate control volume, volume_m3) for one bin, reusing the outside
     variant's already-fitted p, beta_other, and peak_time -- the fit has no
     volume term (src/particle_calculations.fit_p_beta), so refitting would
     reproduce the outside values.
@@ -396,7 +420,7 @@ def _compute_bathroom_variant(
 
     _emission_and_ct(
         results, particle_data, event, bin_num, prefix, p_outside, peak_time,
-        lambda_outside, beta_outside, BEDROOM_BATHROOM_VOLUME_M3,
+        lambda_outside, beta_outside, volume_m3,
     )
 
 
@@ -412,6 +436,7 @@ def analyze_event_all_bins(
     lambda_outside: float,
     lambda_entry: float,
     fit_window_mode: str = DEFAULT_FIT_WINDOW,
+    aerosol_zone: str = DEFAULT_AEROSOL_ZONE,
 ) -> Dict:
     """
     Analyze all particle bins for a single shower event, producing all four
@@ -492,6 +517,9 @@ def analyze_event_all_bins(
     # Carried through so single-monitor lambda events stay flagged in the output
     monitors = event.get("co2_monitors", "")
     results["co2_monitors"] = "" if pd.isna(monitors) else monitors
+    results["aerosol_zone"] = aerosol_zone
+    results["aerosol_monitors"] = aerosol_monitors_for(shower_on, aerosol_zone)
+    primary_volume, alt_volume = zone_volumes(aerosol_zone)
 
     pre_cutover = pd.notna(shower_on) and shower_on < ROOM_CUTOVER
 
@@ -522,14 +550,14 @@ def analyze_event_all_bins(
                 peak_time,
                 lambda_val,
                 fitter,
-                BEDROOM_VOLUME_M3,
+                primary_volume,
             )
 
         p_outside, beta_outside = fitted["outside"]
         results[f"bin{bin_num}_p_mean"] = p_outside
         _compute_bathroom_variant(
             results, particle_data, event, bin_num, peak_time,
-            lambda_outside, p_outside, beta_outside,
+            lambda_outside, p_outside, beta_outside, alt_volume,
         )
 
         # ---- Adjusted series (E3): independent fit, pre-cutover events only ----

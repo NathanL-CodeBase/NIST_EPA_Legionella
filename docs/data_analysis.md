@@ -38,7 +38,7 @@ All five are driven by a unified event registry (Section 3.2) that assigns a con
 | `scripts/moduair_event_peak_times.py` | Per-monitor delta peak times (room uniformity) |
 | `scripts/moduair_bin2_timeseries.py` | Per-bin fleet time series with C_room overlay |
 | `scripts/moduair_correction_factor.py` | Inter-sensor ratios and the 195/813 Deming fit |
-| `scripts/moduair_cave_ratio.py` | C_room, and the C_bed1 to C_room comparison |
+| `scripts/moduair_cave_ratio.py` | C_room, C_zone, and the C_bed1 to C_zone comparison (`--reference`) |
 | `src/particle_room_correction.py` | Indoor concentration series for the mass balance (C_room, C_bed1, C_adjusted room) |
 | `scripts/particle_decay_analysis.py` | Aerosol mass balance orchestration and per-event figures |
 | `src/particle_calculations.py`, `src/deposition_model.py` | p and β fit, emission rate, forward-Euler prediction; Lai and Nazaroff (2000) β_lit |
@@ -238,7 +238,13 @@ The High zone's upper bound of 2.34 m is the average height of the sloping ceili
 
 $$C_{room} = 0.32\,C_{high} + 0.28\,C_{mid} + 0.20\,C_{bed} + 0.20\,C_{low} \tag{3-5}$$
 
-[CHECK: the V2 draft replaces C_room with C_zone (its Equation 1), the volume-weighted average of this bedroom value and a bathroom aerosol concentration from MOD-PM-00555. The code computes the bedroom-only Eq. (3-5). MOD-PM-00555 was live only from 2026-06-26 01:00, so a bathroom term exists for 37 of the 81 events from 2026-06-03 on (23 of the 50 with λ). Decide how events before 2026-06-26 are handled before the code is changed.]
+**Aerosol zone (V2 Equation 1).** From 2026-12-23 the indoor series is the bedroom plus bathroom zone concentration:
+
+$$C_{zone} = \frac{V_{bed}\,C_{room} + V_{bath}\,C_{bath}}{V_{bed} + V_{bath}} \tag{3-5b}$$
+
+with $V_{bed}$ = 36.1086 m³, $V_{bath}$ = 16.8817 m³, and $C_{bath}$ from MOD-PM-00555. MOD-PM-00555 shows bathroom-scale shower peaks only from 2026-06-26 01:00 (`BATH_LIVE_FROM`), so the series is C_room before that timestamp and C_zone after it, and a minute after it with no bathroom reading is NaN. Events are flagged per event in `aerosol_monitors` (`both` or `bedroom_only`), the same way CO2 events carry `co2_monitors`: 23 of the 50 events with λ are `both`, 27 are `bedroom_only`. For a `both` event whose fit window starts before the cutoff, the pre-cutoff minutes are set to NaN so that one event never mixes C_room and C_zone. `--aerosol-zone bedroom` restores the bedroom-only C_room everywhere. The output column names keep the `croom` key.
+
+[CHECK: the 2026-06-26 cutoff assumes MOD-PM-00555 was moved into the bathroom around then; Table 3 of the report lists it at the bathroom coordinates for the whole campaign. Asked Dustin Poppendieck to confirm its location between 2026-06-22 and 2026-06-26 (comment in the 2026-12-23 redline).]
 
 **Reporting-monitor filter.** C_room is computed only at 1-minute timestamps where more than eight fleet monitors report a finite, positive reading (`MIN_QUANTS = 8`, applied as strictly greater than). Minutes below that threshold are dropped rather than averaged over a partial fleet. For the aligned per-event curves the filter is applied per timestamp before averaging across events.
 
@@ -248,9 +254,9 @@ $$C_{room} = 0.32\,C_{high} + 0.28\,C_{mid} + 0.20\,C_{bed} + 0.20\,C_{low} \tag
 2. The ratio of the event-averaged C_bed1 to the event-averaged C_room against time, aligned on minute index with 0 at shower on, from 15 min before shower on through the 2-hour deposition window. Events are grouped by registry water temperature code into W38-W41, W49, and W24. A ±1 standard deviation band is drawn only at minutes where at least three events contribute.
 3. The same scatter restricted to W38-W41 events and split into two windows, each with its own Deming fit: **onset**, shower_on to shower_on + 60 min inclusive, and **decay**, shower_off + 60 min to shower_off + 120 min inclusive.
 
-The onset and decay split is the substantive result. Correlation between C_bed1 and C_room is weak during onset and strong during decay, and C_bed1 reads low against C_room in both. Averaged over bins 0 to 6 (up to 3.0 µm), `moduair_room_ratio_fit_w38_w41.csv` gives r² = 0.57 and slope 1.15 for onset, and r² = 0.92 and slope 1.29 for decay. The V2 draft states r² = 0.60 and 0.91 with slopes of 1.29 and 1.14; its slopes appear swapped between the two windows, and its onset r² does not match the file. The room is therefore not uniform during the first hour, and is close to uniform during the second.
+The onset and decay split is the substantive result. Correlation between C_bed1 and the reference is weak during onset and strong during decay. Against C_zone, averaged over bins 0 to 6 (up to 3.0 µm), `moduair_zone_ratio_fit_w38_w41.csv` gives r² = 0.62 and slope 0.96 for onset, and r² = 0.93 and slope 1.14 for decay (the fit is C_bed1 on the reference, so a slope above 1 means Bed 1 read higher). Against the bedroom-only C_room, `moduair_room_ratio_fit_w38_w41.csv` gives r² = 0.56 and slope 1.17 for onset, and r² = 0.92 and slope 1.29 for decay; `--reference room` reproduces it. The 2026-12-23 redline puts the C_zone values in the V2 draft. The room is therefore not uniform during the first hour, and is close to uniform during the second.
 
-[CHECK: the V2 draft body text describes 73 experiments at 38 °C to 41 °C, while its Fig. 12 caption and several other passages give 77. The registry lists 81 analysis events from 2026-06-03 03:00 to 2026-07-16 03:00. 77 of them are at W38, the other 4 at W49 (2026-07-14 15:00, 2026-07-15 03:00) and W24 (2026-07-15 15:00, 2026-07-16 03:00), so 77 is the W38 count. 2 of the 81 (events 272 and 273, 2026-06-03) came before the fleet; the fleet reports from the 2026-06-04 03:00 event on (`moduair_event_peak_times.csv`). The 73 does not match any registry count; confirm what it counts.]
+[CHECK: the V2 draft body text describes 73 experiments at 38 °C to 41 °C, while its Fig. 12 caption and several other passages give 77. The registry lists 81 analysis events from 2026-06-03 03:00 to 2026-07-16 03:00. 77 of them are at W38, the other 4 at W49 (2026-07-14 15:00, 2026-07-15 03:00) and W24 (2026-07-15 15:00, 2026-07-16 03:00), so 77 is the W38 count. 2 of the 81 (events 272 and 273, 2026-06-03) came before the fleet; the fleet reports from the 2026-06-04 03:00 event on (`moduair_event_peak_times.csv`). The 73 does not match any registry count; the 2026-12-23 redline changes the body text to 77, which is what the scatter uses.]
 
 **Transfer to the single-monitor record.** The bin-specific ratio of the averaged curves can be applied to an event that had only Bed 1, to estimate a room average:
 
@@ -353,12 +359,14 @@ $E_t$ is computed from shower on to the peak time (Section 3.4.6). $E_{average}$
 
 | Variant | λ and β source | Concentration series | Volume | Output prefix |
 |---|---|---|---|---|
-| E(t)1 | λ_out, with its own p and β | primary | 36.1086 m³ (bedroom) | `bin{n}_outside_*` |
-| E(t)2 | λ_entry, with its own p and β | primary | 36.1086 m³ | `bin{n}_entry_*` |
+| E(t)1 | λ_out, with its own p and β | primary | 52.9903 m³ (bedroom plus bathroom) | `bin{n}_outside_*` |
+| E(t)2 | λ_entry, with its own p and β | primary | 52.9903 m³ | `bin{n}_entry_*` |
 | E(t)3 | λ_out, with its own p and β | C_adjusted room, events before 2026-06-03 only | 36.1086 m³ | `bin{n}_adjusted_*` |
-| E(t)4 | λ_out, reusing E(t)1's p, β, and peak time | primary | 52.9903 m³ (bedroom plus bathroom) | `bin{n}_bathroom_*` |
+| E(t)4 | λ_out, reusing E(t)1's p, β, and peak time | primary | 36.1086 m³ (bedroom alone) | `bin{n}_bathroom_*` |
 
-Both volumes are from the architectural CAD drawings. E(t)4 does not refit $p$ or $\beta_{loss}$, because Eq. (3-9) has no volume term. The V2 draft's three variants map to these as draft E(t)1 = E(t)1, draft E(t)2 = E(t)2, and draft E(t)3 = E(t)4; its 54.6 m³ was corrected to 53.0 m³ (Dustin Poppendieck, 2026-12-09).
+With `--aerosol-zone bedroom` the two volumes swap, so E(t)1 and E(t)2 use 36.1086 m³ and E(t)4 uses 52.9903 m³.
+
+Both volumes are from the architectural CAD drawings. E(t)4 does not refit $p$ or $\beta_{loss}$, because Eq. (3-9) has no volume term. Since 2026-12-23 the primary variants carry the zone volume that matches C_zone, and E(t)4 is the bedroom-alone alternative. The V2 draft's three variants map to these as draft E(t)1 = E(t)1, draft E(t)2 = E(t)2, and draft E(t)3 = E(t)4; its 54.6 m³ was corrected to 53.0 m³ (Dustin Poppendieck, 2026-12-09).
 
 E(t)1 and E(t)2 feed the downstream water temperature, spray pattern, and door boxplots. For the 30 events valid in both the 2026-12-10 bedroom-only λ run and the 2026-12-15 zone run, the ratio of new to old $E_{average}$ has a median of 0.99 to 1.00 in every bin, because the $V\,\Delta C/\Delta t$ term in Eq. (3-11) is larger than the λ and β terms during the rising limb.
 
@@ -368,7 +376,7 @@ E(t)1 and E(t)2 feed the downstream water temperature, spray pattern, and door b
 
 $$N_{total} = \sum_{t = 0}^{130\,\text{min}} Q_{resp} \left[C(t) - C_{background}\right] \Delta t \tag{3-12}$$
 
-$C_{background}$ is the mean concentration over the 15 minutes before shower on, and the sum runs from shower on to 130 min after (the 10-minute shower and 2 hours). Two series are computed and never blended: `quantaq`, from MOD-PM-00195 at the Bed 1 position for every event, and `croom`, from C_room for 2026-06-03 to 2026-07-16 only. Excluded events are skipped. In the 2026-12-15 run, 54 events have both values for bin 2; the mean absolute difference between them is 16 % of the C_room value and the mean signed difference is −2 %.
+$C_{background}$ is the mean concentration over the 15 minutes before shower on, and the sum runs from shower on to 130 min after (the 10-minute shower and 2 hours). Two series are computed and never blended: `quantaq`, from MOD-PM-00195 at the Bed 1 position for every event, and `croom`, which holds C_zone (C_room before 2026-06-26 01:00) for 2026-06-03 to 2026-07-16 only. Excluded events are skipped. In the 2026-12-23 run, 62 events after 2026-06-03 have a zone value and 54 have both for bin 2; the mean absolute difference is 17 % of the Bed 1 value, the mean signed difference is +11 %, and the zone value is the larger of the two for 43 of the 54 pairs. `--report-bin` writes the static report figure (Fig. 12) as `plots/particle/{date}_inhaled_count_bed1_vs_zone_bin{N}.png` at 600 dpi.
 
 ---
 
@@ -491,7 +499,7 @@ Water temperature groupings in boxplots include only baseline configurations, me
 | `moduair_correction_factor.py` | `moduair_correction_factor_ratios_jun04_jul16.csv` | The three diagnostic ratios per bin |
 | `moduair_correction_factor.py` | `moduair_correction_factor_summary_jun04_jul16.csv` | Ratio summary statistics |
 | `moduair_correction_factor.py` | `plots/moduair_correction/jun04_jul16/correction_factor_bin{N}.html` | Three ratios per bin on shared axes |
-| `moduair_cave_ratio.py` | `moduair_room_ratio_fit.csv` | Per-bin C_bed1 against C_room Deming fit |
+| `moduair_cave_ratio.py` | `moduair_zone_ratio_fit.csv`, `moduair_room_ratio_fit.csv` | Per-bin C_bed1 against C_zone (default) or C_room Deming fit; `plots/moduair_{zone,room}/{date}_c_bed1_vs_c_{ref}_bin{N}_onset_decay.png` is the static report figure |
 | `moduair_cave_ratio.py` | `moduair_room_ratio_fit_w38_w41.csv` | Per-bin fit split by onset and decay window |
 | `moduair_cave_ratio.py` | `plots/moduair_room/c_bed1_vs_c_room_bin{N}[_onset\|_decay].html` | Scatter with Deming fit and 1:1 line |
 | `moduair_cave_ratio.py` | `plots/moduair_room/c_bed1_c_room_ratio_time_bin{N}.html` | Ratio against aligned time by temperature group |
@@ -530,6 +538,7 @@ Older figures and workbooks were produced by methods that are no longer the defa
 | 2026-12-09 | Joint bounded least-squares fit of p and β on the 1 h to 2 h decay (Eq. (3-9)); bounds from Lai and Nazaroff (2000). |
 | 2026-12-10 | Events limited to 2026-06-03 on; `pre_shower` trial, then the two-step fit as default. |
 | 2026-12-14 | λ from the offset-corrected bedroom plus bathroom zone, 1 h to 2 h after shower off. |
+| 2026-12-23 | Indoor series is C_zone (V2 Equation 1) from 2026-06-26 01:00, with the per-event `aerosol_monitors` flag; E(t)1, E(t)2 move to the 52.9903 m³ zone volume and E(t)4 to 36.1086 m³; `--aerosol-zone` on `particle_decay_analysis.py` and `particle_inhalation_dose_analysis.py`, `--reference` on `moduair_cave_ratio.py`. |
 
 ---
 
@@ -537,10 +546,10 @@ Older figures and workbooks were produced by methods that are no longer the defa
 
 | Report element | Status in this repository |
 |---|---|
-| C_zone with a bathroom aerosol term (V2 Equation 1) | Not implemented; C_room is bedroom only (Section 3.4.3). MOD-PM-00555 data exist only from 2026-06-26 01:00 |
+| C_zone with a bathroom aerosol term (V2 Equation 1) | Implemented 2026-12-23 (Section 3.4.3). C_zone from 2026-06-26 01:00, bedroom-only C_room before it, per-event `aerosol_monitors` flag |
 | Equation 11, Equation 9 in the v2 redline ($\Delta t$ times the mean of $E_t$; $n$ = rising steps) | Code takes the mean of positive $E_t$ from shower on to the peak, without $\Delta t$ (Section 3.4.7) |
 | Bedroom floor area 16.5 m² | CAD gives 14.71 m² (3.778 m by 3.893 m), closet excluded |
 | 195/813 correction | Fit produced, never applied (Section 3.4.2) |
-| Event counts 77 and 73 for the fleet period | Registry lists 81 analysis events from 2026-06-03, 77 of them at W38; 50 have λ. 73 is not traced |
+| Event counts 77 and 73 for the fleet period | Registry lists 81 analysis events from 2026-06-03, 77 of them at W38; 50 have λ. The 2026-12-23 redline uses 77 for the scatter and 62 for the inhaled-count comparison |
 
 Items resolved since the 2026-09-16 version of this document: the C_adjusted room transfer (implemented in `src/particle_room_correction.py`, then dropped from the report), the emission variants (implemented in `src/particle_emission_variants.py`), the control volumes (36.1086 m³ and 52.9903 m³ from CAD; the report's 54.6 m³ corrected to 53.0 m³), the penetration window (replaced by the two-step fit), and the β_loss,entry copy-paste value (the report's Table 6 now comes from `particle_analysis_summary.xlsx`).

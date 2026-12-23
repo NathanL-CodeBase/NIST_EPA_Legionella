@@ -17,6 +17,16 @@ MODUAIR_SENSOR_LABELS):
     C_low  = mean(515, 465, 943, 516, 467)
     C_room = 0.32*C_high + 0.28*C_mid + 0.20*C_bed + 0.20*C_low
     C_bed1 = sensor 00195
+    C_bath = sensor 00555 (Middle Bathroom), counted from 2026-06-26 01:00
+    C_zone = (36.1086*C_room + 16.8817*C_bath) / 52.9903   (report Eq. 1)
+
+C_zone is the default reference for the scatter figures and fit tables
+(--reference zone). Before 2026-06-26 01:00 there is no bathroom term and
+C_zone falls back to C_room, matching the per-event rule in
+src/particle_room_correction.py. Minutes after that time with no bathroom
+reading are dropped. --reference room reproduces the earlier bedroom-only
+outputs. The ratio-versus-time curves always use C_room, because they feed
+the C_adjusted room correction for single-monitor events.
 
 All concentrations are the raw opc_bin{N} number concentration on a shared
 1-minute grid (no smoothing), one value per size bin.
@@ -75,6 +85,11 @@ Usage
 Author: Nathan Lima
 Institution: National Institute of Standards and Technology (NIST)
 Created: 2026-08-17
+Update log:
+    2026-12-23  Added C_bath and C_zone (report Eq. 1) to compute_room_frame,
+        --reference zone|room (default zone) for the scatter figures and fit
+        tables (moduair_zone_* outputs), and the static 600 dpi onset/decay
+        figure for report Fig. 11 (--date, --report-bin).
 """
 
 import argparse
@@ -105,8 +120,23 @@ from src.moduair_loader import (  # noqa: E402
     list_available_sensors,
     load_fleet_bins,
 )
-from src.particle_calculations import PARTICLE_BINS  # noqa: E402
+from src.particle_calculations import (  # noqa: E402
+    BEDROOM_BATHROOM_VOLUME_M3,
+    BEDROOM_VOLUME_M3,
+    PARTICLE_BINS,
+)
+from src.particle_room_correction import BATH_LIVE_FROM, BATH_SN  # noqa: E402
 from src.plot_style import COLORS  # noqa: E402
+
+BATHROOM_VOLUME_M3 = BEDROOM_BATHROOM_VOLUME_M3 - BEDROOM_VOLUME_M3
+
+# Reference concentration for the scatter figures and fit tables; set in main
+# from --reference. "zone" is C_zone (report Eq. 1), "room" the bedroom C_room.
+REFERENCES = {
+    "zone": {"col": "C_zone", "axis": "C_zone, bedroom plus bathroom zone (#/cm³)"},
+    "room": {"col": "C_room", "axis": "C_room, position-weighted fleet average (#/cm³)"},
+}
+REF = {"name": "zone", **REFERENCES["zone"]}
 
 # =============================================================================
 # Configuration
@@ -205,7 +235,7 @@ def build_position_totals(fleet: dict) -> dict:
         opc_bin columns. Sensors absent from ``fleet`` are omitted.
     """
     totals = {}
-    for sn in FLEET_SNS + [TARGET_SN]:
+    for sn in FLEET_SNS + [TARGET_SN, BATH_SN]:
         df = fleet.get(sn)
         if df is None or df.empty:
             continue
@@ -232,7 +262,7 @@ def compute_room_frame(totals: dict, bin_col: str) -> pd.DataFrame:
     -------
     pd.DataFrame
         Indexed by datetime with columns: C_bed1, C_high, C_mid, C_bed, C_low,
-        C_room, n_sensors. Position means and C_room are NaN where no member
+        C_room, C_bath, C_zone, n_sensors. Position means and C_room are NaN where no member
         sensor reported; n_sensors counts all fleet sensors reporting there.
     """
     # Per-sensor valid-reading series (finite and > 0) for this bin.
@@ -262,6 +292,18 @@ def compute_room_frame(totals: dict, bin_col: str) -> pd.DataFrame:
 
     out["C_room"] = sum(POSITION_WEIGHTS[g] * out[f"C_{g}"] for g in POSITION_GROUPS)
     out["C_bed1"] = aligned[TARGET_SN]
+
+    # Bathroom term (report Eq. 1): counted only from BATH_LIVE_FROM. Before
+    # it C_zone is C_room; after it a minute with no bathroom reading is NaN.
+    if BATH_SN in aligned:
+        c_bath = aligned[BATH_SN].where(index >= BATH_LIVE_FROM)
+    else:
+        c_bath = pd.Series(np.nan, index=index)
+    out["C_bath"] = c_bath
+    zone = (BEDROOM_VOLUME_M3 * out["C_room"] + BATHROOM_VOLUME_M3 * c_bath) / (
+        BEDROOM_BATHROOM_VOLUME_M3
+    )
+    out["C_zone"] = out["C_room"].where(index < BATH_LIVE_FROM, zone)
 
     # ">8 Quants": number of fleet sensors reporting a valid reading here.
     fleet_cols = [aligned[sn] for sn in FLEET_SNS if sn in aligned]
@@ -295,7 +337,8 @@ def _paired_samples(cave: pd.DataFrame, mask: np.ndarray = None) -> pd.DataFrame
     """
     df = cave if mask is None else cave.loc[mask]
     return (
-        df.loc[df["n_sensors"] > MIN_QUANTS, ["C_room", "C_bed1"]]
+        df.loc[df["n_sensors"] > MIN_QUANTS, [REF["col"], "C_bed1"]]
+        .rename(columns={REF["col"]: "C_ref"})
         .replace([np.inf, -np.inf], np.nan)
         .dropna()
     )
@@ -337,21 +380,22 @@ def _plot_scatter_figure(
         fit["bin"] = bin_index
         return fit
 
-    fit = fit_deming(paired["C_room"], paired["C_bed1"])
+    fit = fit_deming(paired["C_ref"], paired["C_bed1"])
     fit["bin"] = bin_index
 
-    out_path = plot_dir / f"c_bed1_vs_c_room_bin{bin_index}{file_suffix}.html"
-    output_file(str(out_path), title=f"C_bed1 vs C_room bin {bin_index}{file_suffix}")
+    ref_short = REF["col"]
+    out_path = plot_dir / f"c_bed1_vs_{ref_short.lower()}_bin{bin_index}{file_suffix}.html"
+    output_file(str(out_path), title=f"C_bed1 vs {ref_short} bin {bin_index}{file_suffix}")
 
     title = (
         f"{title_prefix}, bin {bin_index} ({bin_name} µm), >8 sensors | "
-        f"C_bed1 = {fit['slope']:.3f}·C_room + {fit['intercept']:.3f}, "
+        f"C_bed1 = {fit['slope']:.3f}·{ref_short} + {fit['intercept']:.3f}, "
         f"r² = {fit['r_squared']:.3f}, n = {int(fit['n'])}"
     )
 
     # Calculate the range for the 1:1 line (used to set axis bounds)
-    lo = float(min(paired["C_room"].min(), paired["C_bed1"].min()))
-    hi = float(max(paired["C_room"].max(), paired["C_bed1"].max()))
+    lo = float(min(paired["C_ref"].min(), paired["C_bed1"].min()))
+    hi = float(max(paired["C_ref"].max(), paired["C_bed1"].max()))
 
     # Set axis ranges: lower bound at 0, upper bound at hi with 5% padding
     # Ensure minimum upper bound of 1.0 if data is all zeros
@@ -361,7 +405,7 @@ def _plot_scatter_figure(
         width=650,
         height=600,
         title=title,
-        x_axis_label="C_room, position-weighted fleet average (#/cm³)",
+        x_axis_label=REF["axis"],
         y_axis_label="C_bed1, inside sensor (#/cm³)",
         tools="pan,box_zoom,wheel_zoom,reset,save",
         x_range=Range1d(0, upper_bound),
@@ -369,7 +413,7 @@ def _plot_scatter_figure(
     )
 
     source = ColumnDataSource(
-        data={"x": paired["C_room"], "y": paired["C_bed1"], "t": paired.index}
+        data={"x": paired["C_ref"], "y": paired["C_bed1"], "t": paired.index}
     )
     fig.scatter(
         "x",
@@ -436,7 +480,7 @@ def plot_scatter(cave: pd.DataFrame, bin_index: int, plot_dir: Path) -> dict:
         record when there are too few paired points.
     """
     paired = _paired_samples(cave)
-    return _plot_scatter_figure(paired, bin_index, plot_dir, "", "C_bed1 vs C_room")
+    return _plot_scatter_figure(paired, bin_index, plot_dir, "", f"C_bed1 vs {REF['col']}")
 
 
 # =============================================================================
@@ -508,6 +552,92 @@ def plot_scatter_window(
     )
     fit["window"] = window
     return fit
+
+
+# =============================================================================
+# Report figure: static onset/decay scatter (report Fig. 11)
+# =============================================================================
+
+# Wong (2011) colors, matching the report's time series figures
+STATIC_POINT_COLOR = "#0072B2"
+STATIC_FIT_COLOR = "#D55E00"
+STATIC_DPI = 600
+STATIC_PANEL_TITLES = {
+    "onset": "Shower on to 1 h after shower on",
+    "decay": "1 h to 2 h after shower off",
+}
+
+
+def _sig2(x: float) -> str:
+    """Format a number to two significant figures."""
+    if not np.isfinite(x):
+        return "n/a"
+    # keep trailing zeros (-0.20, not -0.2) so every value shows two figures
+    return f"{x:#.2g}".rstrip(".")
+
+
+def plot_static_onset_decay(
+    cave: pd.DataFrame, bin_index: int, events: list, out_path: Path
+) -> dict:
+    """
+    Write the two-panel C_bed1 against reference scatter (onset, decay) at 600 dpi.
+
+    Parameters
+    ----------
+    cave : pd.DataFrame
+        compute_room_frame output for the bin.
+    bin_index : int
+        Particle-size bin index.
+    events : list
+        W38-W41 event dicts with shower_on and shower_off.
+    out_path : Path
+        PNG path; an existing file is not overwritten.
+
+    Returns
+    -------
+    dict
+        Deming fit per window, keyed "onset" and "decay".
+    """
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    from src.plot_style import apply_style
+
+    if out_path.exists():
+        print(f"    Skipped (exists): {out_path.name}")
+        return {}
+    apply_style()
+    fig, axes = plt.subplots(1, 2, figsize=(12, 6))
+    fits = {}
+    for ax, window in zip(axes, ("onset", "decay")):
+        paired = _paired_samples(cave, build_scatter_window_mask(cave.index, events, window))
+        fit = fit_deming(paired["C_ref"], paired["C_bed1"])
+        fits[window] = fit
+        hi = float(max(paired["C_ref"].max(), paired["C_bed1"].max())) * 1.05
+        ax.scatter(paired["C_ref"], paired["C_bed1"], s=4, alpha=0.3,
+                   color=STATIC_POINT_COLOR, label="1-min samples")
+        ax.plot([0, hi], [0, hi], color="0.4", linestyle="--", linewidth=1, label="1:1")
+        ax.plot([0, hi], [fit["intercept"], fit["slope"] * hi + fit["intercept"]],
+                color=STATIC_FIT_COLOR, linewidth=2, label="Deming fit")
+        ax.set_xlim(0, hi)
+        ax.set_ylim(0, hi)
+        ax.set_aspect("equal")
+        ref = REF["col"].replace("C_", "")
+        ax.set_xlabel(f"C$_{{{ref}}}$ (# cm$^{{-3}}$)")
+        ax.set_ylabel("C$_{Bed 1}$ (# cm$^{-3}$)")
+        ax.set_title(STATIC_PANEL_TITLES[window], fontsize=14)
+        ax.text(0.03, 0.97,
+                f"slope {_sig2(fit['slope'])}, intercept {_sig2(fit['intercept'])}\n"
+                f"r$^2$ = {_sig2(fit['r_squared'])}, n = {int(fit['n'])}",
+                transform=ax.transAxes, va="top", ha="left", fontsize=12)
+        ax.legend(loc="lower right", fontsize=11)
+    fig.tight_layout()
+    fig.savefig(out_path, dpi=STATIC_DPI)
+    plt.close(fig)
+    print(f"    Saved {out_path.name}")
+    return fits
 
 
 # =============================================================================
@@ -816,13 +946,21 @@ def main() -> None:
     parser.add_argument("--start", default=DEFAULT_START, help="Inclusive start datetime.")
     parser.add_argument("--end", default=DEFAULT_END, help="Inclusive end datetime.")
     parser.add_argument("--output-dir", default=None, help="Override output directory.")
+    parser.add_argument("--reference", choices=sorted(REFERENCES), default="zone",
+                        help="Reference for the scatter figures and fit tables: "
+                        "zone (C_zone, report Eq. 1, default) or room (bedroom C_room)")
+    parser.add_argument("--date", default=pd.Timestamp.today().strftime("%Y-%m-%d"),
+                        help="ISO date prefix for the static report figure")
+    parser.add_argument("--report-bin", type=int, default=2,
+                        help="Bin for the static onset/decay report figure (default 2)")
     args = parser.parse_args()
+    REF.update(name=args.reference, **REFERENCES[args.reference])
 
     start = pd.Timestamp(args.start)
     end = pd.Timestamp(args.end)
 
     output_dir = Path(args.output_dir) if args.output_dir else get_data_root() / "output"
-    plot_dir = output_dir / "plots" / "moduair_room"
+    plot_dir = output_dir / "plots" / f"moduair_{REF['name']}"
     plot_dir.mkdir(parents=True, exist_ok=True)
 
     print("\n" + "=" * 70)
@@ -831,11 +969,12 @@ def main() -> None:
     print(f"Window: {start} to {end}")
     print(f"Fleet sensors: {', '.join(FLEET_SNS)}")
     print(f">8-sensor filter: keep minutes with more than {MIN_QUANTS} reporting sensors")
+    print(f"Scatter reference: {REF['col']}")
 
     # Load fleet data (restrict to the sensors we actually use).
     available = set(list_available_sensors("raw"))
-    wanted = [sn for sn in (FLEET_SNS + [TARGET_SN]) if sn in available]
-    missing = [sn for sn in (FLEET_SNS + [TARGET_SN]) if sn not in available]
+    wanted = [sn for sn in (FLEET_SNS + [TARGET_SN, BATH_SN]) if sn in available]
+    missing = [sn for sn in (FLEET_SNS + [TARGET_SN, BATH_SN]) if sn not in available]
     if missing:
         print(f"  Sensors with no chunks (skipped): {', '.join(sorted(set(missing)))}")
 
@@ -902,6 +1041,12 @@ def main() -> None:
         if groups:
             plot_ratio_time(cave, groups, i, plot_dir)
 
+        if scatter_events and i == args.report_bin:
+            plot_static_onset_decay(
+                cave, i, scatter_events,
+                plot_dir / f"{args.date}_c_bed1_vs_{REF['col'].lower()}_bin{i}_onset_decay.png",
+            )
+
         if scatter_events:
             for window in SCATTER_WINDOWS:
                 wfit = plot_scatter_window(cave, i, plot_dir, scatter_events, window)
@@ -918,14 +1063,14 @@ def main() -> None:
 
     # Per-bin Deming fit table (all >8-sensor samples, full window).
     fit_table = pd.DataFrame(fit_rows)
-    fit_path = output_dir / "moduair_room_ratio_fit.csv"
+    fit_path = output_dir / f"moduair_{REF['name']}_ratio_fit.csv"
     fit_table.to_csv(fit_path, index=False, encoding="utf-8-sig")
     print(f"\nSaved fit table: {fit_path}")
 
     # Per-bin, per-window Deming fit table (W38-W41 onset/decay).
     if window_fit_rows:
         window_fit_table = pd.DataFrame(window_fit_rows)
-        window_fit_path = output_dir / "moduair_room_ratio_fit_w38_w41.csv"
+        window_fit_path = output_dir / f"moduair_{REF['name']}_ratio_fit_w38_w41.csv"
         window_fit_table.to_csv(window_fit_path, index=False, encoding="utf-8-sig")
         print(f"Saved W38-W41 onset/decay fit table: {window_fit_path}")
 

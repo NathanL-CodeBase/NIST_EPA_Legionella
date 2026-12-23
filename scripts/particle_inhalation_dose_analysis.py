@@ -14,9 +14,15 @@ particle concentration series and the event registry.
 Two concentration sources are computed and reported side by side (not
 blended into one series):
     - QuantAQ-inside: raw MOD-PM-00195 reading, for every event.
-    - C_room: the position-weighted MODULAIR-PM fleet average (see
-      src.particle_room_correction.build_croom_data), which only exists
-      2026-06-03 through 2026-07-16 -- events outside that window get NaN.
+    - C_zone: the bedroom plus bathroom zone concentration (report Eq. 1,
+      src.particle_room_correction.build_croom_data with aerosol_zone
+      "bed_bath", default), which is C_zone from 2026-06-26 01:00 and the
+      bedroom-only C_room from 2026-06-03 to then; events outside the fleet
+      window (2026-06-03 to 2026-07-16) get NaN. --aerosol-zone bedroom uses
+      C_room throughout. The output columns keep the "croom" key
+      (bin{n}_croom_inhaled_dose) for the downstream readers.
+    A static 600 dpi figure of N_total,Bed1 and N_total,zone for one bin
+    (report Fig. 12, bin 2 by default) is written with --report-bin.
 Requires the unified event registry (scripts/event_registry.py);
 duration-excluded and otherwise-excluded events are skipped, matching
 scripts/particle_decay_analysis.py's convention.
@@ -46,6 +52,10 @@ Update log:
     2026-09-24  Changed C_room availability indicator from shaded span with label
         to a vertical dashed line at ROOM_CUTOVER, matching
         particle_emission_variant_figures.py style.
+    2026-12-23  The fleet series is C_zone (report Eq. 1) by default
+        (--aerosol-zone). Added the static report figure (Fig. 12):
+        white background, "Bed1" legend label, two-significant-figure axis,
+        events from 2026-06-03, written once per --date.
 """
 
 import sys
@@ -53,6 +63,7 @@ import warnings
 from pathlib import Path
 from typing import Optional
 
+import numpy as np
 import pandas as pd
 from bokeh.models import ColumnDataSource, DatetimeTickFormatter, HoverTool, Span
 from bokeh.plotting import figure, output_file, save
@@ -68,7 +79,12 @@ from src.event_manager import is_event_excluded  # noqa: E402
 from src.inhalation_dose import compute_cumulative_dose, resample_to_1min  # noqa: E402
 from src.particle_calculations import PARTICLE_BINS  # noqa: E402
 from src.particle_data_loader import get_events_from_registry, load_quantaq_data  # noqa: E402
-from src.particle_room_correction import ROOM_CUTOVER, build_croom_data  # noqa: E402
+from src.particle_room_correction import (  # noqa: E402
+    AEROSOL_ZONE_MODES,
+    DEFAULT_AEROSOL_ZONE,
+    ROOM_CUTOVER,
+    build_croom_data,
+)
 from src.plot_style import SENSOR_COLORS, style_moduair_figure  # noqa: E402
 
 # =============================================================================
@@ -84,8 +100,15 @@ FIGURE_SUBDIR = ("plots", "particle")
 # every bin figure.
 SOURCES = [
     ("quantaq", "QuantAQ-inside (MOD-PM-00195)", SENSOR_COLORS[0]),
-    ("croom", "C_room (fleet average)", SENSOR_COLORS[1]),
+    ("croom", "C_zone (bedroom plus bathroom)", SENSOR_COLORS[1]),
 ]
+
+# Static report figure (Fig. 12): Wong (2011) colors, distinct markers
+STATIC_SERIES = [
+    ("quantaq", "Bed1", "#D55E00", "o"),
+    ("croom", "Zone", "#0072B2", "s"),
+]
+STATIC_DPI = 600
 
 
 # =============================================================================
@@ -134,7 +157,7 @@ def _load_valid_events(output_dir: Path) -> list:
 # =============================================================================
 
 
-def _compute_dose(events: list) -> pd.DataFrame:
+def _compute_dose(events, aerosol_zone: str = DEFAULT_AEROSOL_ZONE) -> pd.DataFrame:
     """
     Compute cumulative inhaled dose for both concentration sources and merge
     them into one per-event table.
@@ -155,8 +178,8 @@ def _compute_dose(events: list) -> pd.DataFrame:
     quantaq_conc = resample_to_1min(load_quantaq_data("inside"))
     quantaq_dose = compute_cumulative_dose(quantaq_conc, events, label="quantaq")
 
-    print("\nLoading C_room (fleet average) concentration...")
-    croom_conc = resample_to_1min(build_croom_data())
+    print(f"\nLoading fleet concentration (aerosol zone {aerosol_zone})...")
+    croom_conc = resample_to_1min(build_croom_data(aerosol_zone))
     croom_dose = compute_cumulative_dose(croom_conc, events, label="croom")
 
     shared_id_cols = ["test_name", "config_key", "water_temp", "shower_on"]
@@ -305,9 +328,65 @@ def _make_bin_figure(dose_df: pd.DataFrame, bin_index: int, output_path: Path) -
 # =============================================================================
 
 
+def make_static_report_figure(dose_df: pd.DataFrame, bin_index: int, output_path: Path) -> None:
+    """
+    Write N_total,Bed1 and N_total,zone against shower start for one bin.
+
+    Parameters
+    ----------
+    dose_df : pd.DataFrame
+        Output of _compute_dose.
+    bin_index : int
+        Particle-size bin index.
+    output_path : Path
+        PNG path; an existing file is not overwritten.
+    """
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.dates as mdates
+    import matplotlib.pyplot as plt
+    from matplotlib.ticker import FormatStrFormatter
+
+    from src.plot_style import apply_style
+
+    if output_path.exists():
+        print(f"  Skipped (exists): {output_path.name}")
+        return
+    df = dose_df[pd.to_datetime(dose_df["shower_on"]) >= ROOM_CUTOVER].copy()
+    df["shower_on"] = pd.to_datetime(df["shower_on"])
+    apply_style()
+    fig, ax = plt.subplots(figsize=(12, 6))
+    for key, label, color, marker in STATIC_SERIES:
+        col = f"bin{bin_index}_{key}_inhaled_dose"
+        y = df[col if col in df.columns else f"{col} (#)"] / 1e6
+        ok = y.notna()
+        ax.plot(df.loc[ok, "shower_on"], y[ok], linestyle="none", marker=marker,
+                markersize=7, color=color, label=f"{label} (n = {int(ok.sum())})")
+    info = PARTICLE_BINS[bin_index]
+    ax.set_title(f"{info['min']} µm to {info['max']} µm", loc="left", fontsize=14)
+    ax.set_xlabel("Shower start date (2026)")
+    ax.set_ylabel("Cumulative inhaled count, N$_{total}$ (10$^6$ #)")
+    ax.set_ylim(bottom=0)
+    # one decimal on a 10^6 axis gives two significant figures from 1.0 up
+    # and keeps the tick labels aligned
+    ax.yaxis.set_major_formatter(FormatStrFormatter("%.1f"))
+    ax.xaxis.set_major_locator(mdates.WeekdayLocator(byweekday=mdates.MO))
+    ax.xaxis.set_major_formatter(mdates.DateFormatter("%m/%d"))
+    # legend above the axes: the points fill the whole plotting area
+    ax.legend(loc="lower right", bbox_to_anchor=(1.0, 1.0), ncol=2, fontsize=12, frameon=False)
+    fig.tight_layout()
+    fig.savefig(output_path, dpi=STATIC_DPI)
+    plt.close(fig)
+    print(f"  Static report figure: {output_path}")
+
+
 def run_inhalation_dose_analysis(
     output_dir: Optional[Path] = None,
     apply_sig_figs: bool = True,
+    aerosol_zone: str = DEFAULT_AEROSOL_ZONE,
+    report_bin: int = 2,
+    figure_date: Optional[str] = None,
 ) -> pd.DataFrame:
     """
     Run the complete cumulative inhaled-dose analysis.
@@ -342,7 +421,7 @@ def run_inhalation_dose_analysis(
         return pd.DataFrame()
 
     print("\nComputing cumulative inhaled dose...")
-    dose_df = _compute_dose(events)
+    dose_df = _compute_dose(events, aerosol_zone)
     print(f"  Computed dose for {len(dose_df)} event(s)")
 
     _save_results(dose_df, output_dir)
@@ -355,6 +434,12 @@ def run_inhalation_dose_analysis(
         output_path = figure_dir / f"inhaled_dose_bin{bin_index}.html"
         _make_bin_figure(dose_df, bin_index, output_path)
         print(f"  Saved {output_path.name}")
+
+    date_tag = figure_date or pd.Timestamp.today().strftime("%Y-%m-%d")
+    make_static_report_figure(
+        dose_df, report_bin,
+        figure_dir / f"{date_tag}_inhaled_count_bed1_vs_zone_bin{report_bin}.png",
+    )
 
     print("\n" + "=" * 80)
     print("Done")
@@ -382,6 +467,13 @@ def main() -> None:
         help="Disable significant figure rounding on output data "
         "(default: 3 sig figs)",
     )
+    parser.add_argument("--aerosol-zone", choices=AEROSOL_ZONE_MODES,
+                        default=DEFAULT_AEROSOL_ZONE,
+                        help="bed_bath (default, C_zone) or bedroom (C_room)")
+    parser.add_argument("--report-bin", type=int, default=2,
+                        help="Bin for the static report figure (default 2)")
+    parser.add_argument("--date", default=None,
+                        help="ISO date prefix for the static report figure (default today)")
     args = parser.parse_args()
 
     output_dir = Path(args.output_dir) if args.output_dir else None
@@ -389,6 +481,9 @@ def main() -> None:
     run_inhalation_dose_analysis(
         output_dir=output_dir,
         apply_sig_figs=not args.no_sig_figs,
+        aerosol_zone=args.aerosol_zone,
+        report_bin=args.report_bin,
+        figure_date=args.date,
     )
 
 

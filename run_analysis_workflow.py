@@ -25,6 +25,11 @@ Update log:
         reproduces every report figure and output. Removed
         --entry-stop (ignored by the default bed_bath CO2 zone). rh_temp_other_analysis
         runs with --replot so existing figures are redrawn. Added --start-at and --list.
+    2026-12-23  co2_lambda_source_figure runs with --png so report Fig. 13 is written,
+        and particle_parameter_timeseries_figures was added for report Fig. 14 and
+        Fig. 15. The C_zone aerosol zone (report Equation 1) is the default for
+        moduair_cave_ratio, particle_decay_analysis and
+        particle_inhalation_dose_analysis, so no zone flags are passed here.
 """
 
 import argparse
@@ -47,7 +52,8 @@ EXPECTED_ENV = "epa_mh"
 #   - rh_temp_other_analysis writes rh_temp_wind_summary.xlsx (Bedroom_Conditions), which
 #     the particle figure and inhaled dose boxplot scripts read
 #   - particle_decay_analysis writes particle_analysis_summary.xlsx, read by every
-#     particle figure script and by the inhaled dose boxplots
+#     particle figure script, by particle_parameter_timeseries_figures (report
+#     Fig. 14 and Fig. 15), and by the inhaled dose boxplots
 # download_quantaq_data.py is not run here: the experimental campaign ended 2026-07-16
 # and no further QuantAQ data will be collected. Run it manually if the local QuantAQ
 # cache ever needs to be rebuilt.
@@ -57,7 +63,7 @@ STEPS: list[tuple[str, list[str]]] = [
     ("scripts/process_shower_log.py", []),
     ("scripts/event_registry.py", ["--force"]),
     ("scripts/co2_decay_analysis.py", []),
-    ("scripts/co2_lambda_source_figure.py", []),
+    ("scripts/co2_lambda_source_figure.py", ["--png"]),
     ("scripts/moduair_correction_factor.py", []),
     ("scripts/moduair_cave_ratio.py", []),
     ("scripts/moduair_bin2_timeseries.py", []),
@@ -66,6 +72,7 @@ STEPS: list[tuple[str, list[str]]] = [
     ("scripts/hobo_onset_decay_figures.py", []),
     ("scripts/particle_decay_analysis.py", []),
     ("scripts/particle_emission_variant_figures.py", []),
+    ("scripts/particle_parameter_timeseries_figures.py", []),
     ("scripts/boxplot_event_ranges.py", []),
     ("scripts/particle_inhalation_dose_analysis.py", []),
     ("scripts/particle_inhalation_dose_boxplots.py", []),
