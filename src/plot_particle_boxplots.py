@@ -45,6 +45,7 @@ from matplotlib.patches import Patch
 
 import src.sig_figs as sf
 from src.event_manager import sort_config_keys_by_water_temp
+from src.shower_heads import config_label
 from src.plot_style import (
     BOXPLOT_CONFIG,
     FONT_SIZE_ANNOTATION,
@@ -57,7 +58,11 @@ from src.plot_style import (
     apply_style,
     create_figure,
     save_figure,
+    set_boxplot_title,
 )
+
+#: A comparison figure needs at least this many groups with data.
+MIN_POPULATED_GROUPS = 2
 
 def _filter_by_start_date(results_df: pd.DataFrame, start_date: Optional[str]) -> pd.DataFrame:
     """Filter results_df to events with shower_on >= start_date.
@@ -600,7 +605,8 @@ def _draw_temp_axis_boxplot(
             ax.set_xlabel("Water Temperature (°C)", fontsize=FONT_SIZE_LABEL)
             ax.set_ylabel(cfg["ylabel"], fontsize=FONT_SIZE_LABEL)
             bin_label = group_label.replace("-", "–").replace("bin", "Bin ")
-            ax.set_title(
+            set_boxplot_title(
+                ax,
                 f"{cfg['title_metric']} by Water Temperature — {bin_label}{source_note}\n"
                 f"{cfg['title_note']}",
                 fontsize=FONT_SIZE_TITLE,
@@ -1022,7 +1028,8 @@ def plot_emission_etotal_by_metric_boxplot(
 
         ax.set_xlabel(metric_label, fontsize=FONT_SIZE_LABEL)
         ax.set_ylabel(value_label, fontsize=FONT_SIZE_LABEL)
-        ax.set_title(
+        set_boxplot_title(
+            ax,
             f"{metric_title} by {metric_label} — "
             f"{group_label.replace('-', '–').replace('bin', 'Bin ')} ({source} source)"
             "\n(Box = median/IQR, whiskers = 1.5×IQR; x = group mean of metric)",
@@ -1121,26 +1128,26 @@ def plot_emission_etotal_by_showerhead_boxplot(
     # clusters.
     SHOWERHEAD_CONFIGS = {
         # Cluster 1: standard W37, Pepco near 38–40°C, standard W43
-        "W37": (0, "W37"),
-        "W38_Pepco_Narrow": (1, "W38\nP.Narrow"),
-        "W38_Pepco_Wide": (2, "W38\nP.Wide"),
-        "W40_Pepco_Narrow": (3, "W40\nP.Narrow"),
-        "W40_Pepco_Wide": (4, "W40\nP.Wide"),
-        "W43": (5, "W43"),
+        "W37": (0, "37 °C\n" + config_label("Standard")),
+        "W38_Pepco_Narrow": (1, "38 °C\n" + config_label("Pepco", "Narrow")),
+        "W38_Pepco_Wide": (2, "38 °C\n" + config_label("Pepco", "Wide")),
+        "W40_Pepco_Narrow": (3, "40 °C\n" + config_label("Pepco", "Narrow")),
+        "W40_Pepco_Wide": (4, "40 °C\n" + config_label("Pepco", "Wide")),
+        "W43": (5, "43 °C\n" + config_label("Standard")),
         # gap at 6
-        # Cluster 2: FilterWand and Used heads near 38°C
-        "W38_FilterWand": (7, "W38\nFilter\nWand"),
-        "W38_Used_rainfall": (8, "W38\nUsed\nRainfall"),
-        "W38_Used_12Nozzle": (9, "W38\nUsed\n12Nozzle"),
-        "W38_Used_SingleWide": (10, "W38\nUsed\nSingleWide"),
+        # Cluster 2: Shower Head 2 and Shower Head 4 near 38°C
+        "W38_FilterWand": (7, "38 °C\n" + config_label("FilterWand")),
+        "W38_Used_rainfall": (8, "38 °C\n" + config_label("Used", "rainfall")),
+        "W38_Used_12Nozzle": (9, "38 °C\n" + config_label("Used", "12Nozzle")),
+        "W38_Used_SingleWide": (10, "38 °C\n" + config_label("Used", "SingleWide")),
         # gap at 11
-        # Cluster 3: standard W48 + Pepco wide near 49°C
-        "W48": (12, "W48"),
-        "W49_Pepco_Wide": (13, "W49\nP.Wide"),
+        # Cluster 3: Shower Head 1 at 48°C + Shower Head 3 wide near 49°C
+        "W48": (12, "48 °C\n" + config_label("Standard")),
+        "W49_Pepco_Wide": (13, "49 °C\n" + config_label("Pepco", "Wide")),
         # gap at 14
-        # Cluster 4: Pepco wide near 52°C + standard W53 (low→high temp)
-        "W52_Pepco_Wide": (15, "W52\nP.Wide"),
-        "W53": (16, "W53"),
+        # Cluster 4: Shower Head 3 wide near 52°C + Shower Head 1 at 53°C
+        "W52_Pepco_Wide": (15, "52 °C\n" + config_label("Pepco", "Wide")),
+        "W53": (16, "53 °C\n" + config_label("Standard")),
     }
 
     # Match each row's config_key to a SHOWERHEAD_CONFIGS group.
@@ -1241,6 +1248,28 @@ def plot_emission_etotal_by_showerhead_boxplot(
                 "w_label": tick_label,  # e.g. "W40\nP.Narrow", "W52\nP.Wide"
             }
 
+        # A head-to-head figure needs two configurations with data; the
+        # 2026-06-03 onward analysis window holds one shower head, so most of
+        # these would be a single box (Dustin Poppendieck, 2026-12-23).
+        value_cols = [value_col_template.format(n=b, source=source) for b in group_bins]
+        populated = sum(
+            1
+            for config_key in SHOWERHEAD_CONFIGS
+            if any(
+                col in sh_df.columns
+                and sh_df.loc[sh_df["_sh_group"] == config_key, col].notna().any()
+                for col in value_cols
+            )
+        )
+        if populated < MIN_POPULATED_GROUPS:
+            print(
+                f"    Skipped ({populated} populated configuration"
+                f"{'' if populated == 1 else 's'}): "
+                f"{output_path.stem}_{group_label}"
+                f"{'_' + source if source else ''}"
+            )
+            continue
+
         n_sh_positions = len(SHOWERHEAD_CONFIGS)
         sh_fig_width = max(BOXPLOT_CONFIG["figsize"][0], 1.4 * n_sh_positions)
         fig, ax = create_figure(figsize=(sh_fig_width, BOXPLOT_CONFIG["figsize"][1]))
@@ -1336,7 +1365,8 @@ def plot_emission_etotal_by_showerhead_boxplot(
         ax.set_xlabel("Configuration", fontsize=FONT_SIZE_LABEL)
         ax.set_ylabel(value_label, fontsize=FONT_SIZE_LABEL)
         bin_label = group_label.replace("-", "–").replace("bin", "Bin ")
-        ax.set_title(
+        set_boxplot_title(
+            ax,
             f"{metric_title} by Shower Head Type — {bin_label} ({source} source)"
             "\n(Box = median/IQR, whiskers = 1.5×IQR)",
             fontsize=FONT_SIZE_TITLE,

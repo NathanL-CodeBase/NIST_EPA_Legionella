@@ -133,8 +133,16 @@ BATHROOM_VOLUME_M3 = BEDROOM_BATHROOM_VOLUME_M3 - BEDROOM_VOLUME_M3
 # Reference concentration for the scatter figures and fit tables; set in main
 # from --reference. "zone" is C_zone (report Eq. 1), "room" the bedroom C_room.
 REFERENCES = {
-    "zone": {"col": "C_zone", "axis": "C_zone, bedroom plus bathroom zone (#/cm³)"},
-    "room": {"col": "C_room", "axis": "C_room, position-weighted fleet average (#/cm³)"},
+    "zone": {
+        "col": "C_zone",
+        "axis": "C_zone, bedroom plus bathroom zone (#/cm³)",
+        "short": "zone",
+    },
+    "room": {
+        "col": "C_room",
+        "axis": "C_room, position-weighted fleet average (#/cm³)",
+        "short": "room",
+    },
 }
 REF = {"name": "zone", **REFERENCES["zone"]}
 
@@ -576,6 +584,86 @@ def _sig2(x: float) -> str:
     return f"{x:#.2g}".rstrip(".")
 
 
+
+def plot_ratio_time_static(
+    cave: pd.DataFrame, groups: dict, bin_index: int, output_path: Path
+) -> None:
+    """Static version of the ratio-against-time figure, with the spread band.
+
+    Reproduces the interactive figure for the report: one trace per water
+    temperature group, shaded one standard deviation of the per-event ratios
+    where at least MIN_EVENTS_FOR_BAND events contribute.
+
+    Parameters
+    ----------
+    cave : pd.DataFrame
+        Output of compute_room_frame for this bin.
+    groups : dict
+        Group label -> list of event dicts.
+    bin_index : int
+        Particle-size bin index.
+    output_path : Path
+        PNG path; an existing file is not overwritten.
+    """
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    from src.plot_style import apply_style
+
+    if output_path.exists():
+        print(f"    Skipped (exists): {output_path.name}")
+        return
+    apply_style()
+    fig, ax = plt.subplots(figsize=(10, 6))
+    drawn = 0
+    for label, events in groups.items():
+        c_bed1 = group_average_curve(cave, events, "C_bed1")
+        c_ref = group_average_curve(cave, events, REF["col"])
+        if c_bed1.empty or c_ref.empty:
+            continue
+        common = c_bed1.index.intersection(c_ref.index)
+        safe = c_ref.loc[common].where(c_ref.loc[common] != 0)
+        trace = (c_bed1.loc[common] / safe).sort_index()
+        color = GROUP_COLORS.get(label, "#333333")
+        band = compute_group_ratio_band(cave, events)
+        if not band.empty:
+            wide = band[band["n"] >= MIN_EVENTS_FOR_BAND]
+            if not wide.empty:
+                ax.fill_between(
+                    wide.index,
+                    wide["mean"] - wide["std"],
+                    wide["mean"] + wide["std"],
+                    color=color,
+                    alpha=RATIO_BAND_ALPHA,
+                    linewidth=0,
+                )
+        ax.plot(
+            trace.index,
+            trace.values,
+            color=color,
+            linewidth=1.4,
+            label=f"{label} (n = {len(events)})",
+        )
+        drawn += 1
+    if drawn == 0:
+        plt.close(fig)
+        print(f"    [WARN] {output_path.name}: no group had data; skipped")
+        return
+    bin_name = PARTICLE_BINS[bin_index]["name"]
+    ax.axhline(1.0, color="gray", linewidth=0.8, linestyle="--")
+    ax.axvline(0.0, color="gray", linewidth=0.8, linestyle=":")
+    ax.set_xlabel("Minutes from shower on")
+    ax.set_ylabel(f"C$_{{bed 1,average}}$ / C$_{{{REF['short']},average}}$")
+    ax.set_title(f"{bin_name} µm", loc="left", fontsize=14)
+    ax.legend(loc="upper right", fontsize=11, title="Water temperature")
+    fig.tight_layout()
+    fig.savefig(output_path, dpi=STATIC_DPI)
+    plt.close(fig)
+    print(f"    Static figure: {output_path.name}")
+
+
 def plot_static_onset_decay(
     cave: pd.DataFrame, bin_index: int, events: list, out_path: Path
 ) -> dict:
@@ -951,8 +1039,8 @@ def main() -> None:
                         "zone (C_zone, report Eq. 1, default) or room (bedroom C_room)")
     parser.add_argument("--date", default=pd.Timestamp.today().strftime("%Y-%m-%d"),
                         help="ISO date prefix for the static report figure")
-    parser.add_argument("--report-bin", type=int, default=2,
-                        help="Bin for the static onset/decay report figure (default 2)")
+    parser.add_argument("--report-bin", type=int, default=3,
+                        help="Bin for the static onset/decay report figure (default 3)")
     args = parser.parse_args()
     REF.update(name=args.reference, **REFERENCES[args.reference])
 
@@ -1040,6 +1128,13 @@ def main() -> None:
 
         if groups:
             plot_ratio_time(cave, groups, i, plot_dir)
+            if i == args.report_bin:
+                plot_ratio_time_static(
+                    cave,
+                    groups,
+                    i,
+                    plot_dir / f"{args.date}_c_bed1_over_c_{REF['short']}_ratio_time_bin{i}.png",
+                )
 
         if scatter_events and i == args.report_bin:
             plot_static_onset_decay(

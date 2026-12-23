@@ -377,8 +377,9 @@ Or run steps individually:
    ```
    Reads `particle_analysis_summary.xlsx`; does not recompute p, β, or E. Produces
    the per-bin `beta_other_{pair}_bin{N}.html` / `emission_{pair}_bin{N}.html`
-   comparison figures for three variant pairs (`entry_outside`, `outside_adjusted`,
-   `outside_bathroom`; 12 bins × 2 metrics × 3 pairs = 72 figures) under
+   comparison figures for two variant pairs (`entry_outside`, `outside_bathroom`;
+   the `outside_adjusted` pair was dropped on 2026-12-23, since E(t)3 is NaN for
+   every event from 2026-06-03 on) under
    `output/plots/particle/`, plus the full summary/boxplot/comparison figure suite
    (bar charts, fixed- and metric-axis boxplots, and the 5 condition-comparison
    families) under `output/plots/` — moved here from step 6.
@@ -421,12 +422,20 @@ Or run steps individually:
     python scripts/boxplot_event_ranges.py
     ```
 
-13. **Cumulative Inhaled Count** *(workflow steps 16-17)*: Particle count inhaled at 5.0 L/min from shower on to 130 min after, above the 15-minute pre-shower background, per event and bin; two series, MOD-PM-00195 at Bed 1 (`quantaq`, every event) and the fleet C_room (`croom`, 2026-06-03 to 2026-07-16):
+13. **Cumulative Inhaled Count** *(workflow steps 16-17)*: Particle count inhaled at 5.0 L/min from shower on to 130 min after, above the 15-minute pre-shower background, per event and bin; two series, MOD-PM-00195 at Bed 1 (`quantaq`, every event) and the zone concentration (`croom` column, C_zone from 2026-06-26 01:00, 2026-06-03 to 2026-07-16):
     ```bash
     python scripts/particle_inhalation_dose_analysis.py
     python scripts/particle_inhalation_dose_boxplots.py
     ```
-    Produces `output/inhaled_dose_summary.xlsx` and the inhaled count boxplots under `output/plots/`. The boxplots also read `particle_analysis_summary.xlsx` and `rh_temp_wind_summary.xlsx`.
+    Produces `output/inhaled_dose_summary.xlsx` and the inhaled count boxplots under `output/plots/`. The boxplots also read `particle_analysis_summary.xlsx` and `rh_temp_wind_summary.xlsx`. Since 2026-12-23 the boxplots draw the Bed 1 series only; the air-change-rate and β metric-axis families were dropped, the water-temperature figure is restricted to Shower Head 1 and the bedroom RH and temperature figures to Shower Head 3 narrow at 37 °C to 41 °C, so each figure varies one thing.
+
+14. **Significance testing** *(workflow step 19)*: Welch's t-test between the groups of every comparison boxplot and paired t-tests between particle-size bins (`src/stats_tests.py`, `scripts/bin_size_significance.py`).
+
+    ```bash
+    python scripts/bin_size_significance.py
+    ```
+
+    Writes `output/stats/stats_tests_{emission,inhaled_dose,event_ranges,bin_size}.csv` and the matching `.md` tables; the figures carry p-value brackets, or a marker per group where one reference is compared with many.
 
 Each analysis module produces CSV/Excel summaries and optional visualizations in the `output/` directory.
 
@@ -699,13 +708,12 @@ every event regardless of flow rate.
 
 Reads `particle_analysis_summary.xlsx`'s `all_results` sheet; does not
 recompute p, β, or E. The boxplot/comparison figures below only include events
-with a measured flow rate in `FLOW_RATE_MIN`–`FLOW_RATE_MAX` (4.1–5.6 LPM),
-outside/entry (E1/E2) only.
+with a measured flow rate in `FLOW_RATE_MIN`–`FLOW_RATE_MAX` (4.1–5.9 LPM, widened
+on 2026-12-23 to take in the 5.8 LPM rainfall setting), outside/entry (E1/E2) only.
+A figure with fewer than two populated groups is not written.
 
-- `output/plots/particle/beta_other_{pair}_bin{N}.html`, `output/plots/particle/emission_{pair}_bin{N}.html` - Per-bin variant comparison figures (interactive), for `pair` in `entry_outside` (E2 vs. E1), `outside_adjusted` (E3 vs. E1, pre-cutover only), `outside_bathroom` (E4 vs. E1); 12 bins × 2 metrics × 3 pairs = 72 figures. A vertical line at 2026-06-03 marks the room-correction cutover.
-- `output/plots/penetration_summary.png` - Bar chart summary of penetration factors by size (λ-independent, one file)
-- `output/plots/deposition_summary_{outside,entry}.png` - Bar chart summary of other process rates by size, one file per λ source
-- `output/plots/emission_summary_{outside,entry}.png` - Bar chart summary of emission rates by size, one file per λ source
+- `output/plots/particle/beta_other_{pair}_bin{N}.html`, `output/plots/particle/emission_{pair}_bin{N}.html` - Per-bin variant comparison figures (interactive), for `pair` in `entry_outside` (E2 vs. E1) and `outside_bathroom` (E4 vs. E1). A vertical line at 2026-06-03 marks the room-correction cutover. The `outside_adjusted` pair and the penetration, deposition and emission summary bar charts were dropped on 2026-12-23.
+- `output/plots/particle/{date}_{beta_loss,emission_etotal}_entry_vs_outside_bin{N}.png` - Entry against outside as a 1:1 correlation, 600 dpi, for `--correlation-bins` (default 1 and 3)
 - `output/plots/emission_etotal_boxplot_{bin0-2,bin3-6,bin7-11}_{outside,entry}.png` - E_total by water temperature (fixed temp axis, doubled per source: 6 files)
 - `output/plots/emission_etotal_boxplot.md` - Event membership for the E_total boxplot (lists event numbers and config keys per box)
 - `output/plots/other_process_rate_boxplot_{bin0-2,bin3-6,bin7-11}_{outside,entry}.png` - β by water temperature (fixed temp axis, doubled per source: 6 files)

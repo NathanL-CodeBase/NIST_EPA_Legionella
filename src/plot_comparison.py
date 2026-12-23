@@ -53,6 +53,13 @@ from src.plot_particle_boxplots import (
     _get_rh_at_shower_on,
     _write_boxplot_companion_md,
 )
+from src.shower_heads import config_label
+from src.stats_tests import (
+    annotate_against_reference,
+    annotate_pairs,
+    record,
+    welch_ttest,
+)
 from src.plot_style import (
     BOXPLOT_CONFIG,
     FONT_SIZE_ANNOTATION,
@@ -65,7 +72,11 @@ from src.plot_style import (
     apply_style,
     create_figure,
     save_figure,
+    set_boxplot_title,
 )
+
+#: A comparison figure needs at least this many groups with data.
+MIN_POPULATED_GROUPS = 2
 
 # GroupDef: (group_key, tick_label, filter_fn)
 #   group_key  — unique identifier used as dict key
@@ -84,6 +95,7 @@ def _draw_categorical_comparison_boxplot(
     x_label: str,
     rh_data: "Optional[pd.DataFrame]" = None,
     temp_filter: "Optional[Tuple[float, float]]" = None,
+    compare_keys: "Optional[List[Tuple[str, str]]]" = None,
 ) -> None:
     """
     Shared implementation for all five condition-comparison boxplot families.
@@ -212,6 +224,26 @@ def _draw_categorical_comparison_boxplot(
                     "tick_label": tick_lbl,
                 }
 
+            # A comparison needs two populated groups; one box or none says
+            # nothing, so the figure is not written (Dustin Poppendieck,
+            # 2026-12-23).
+            populated = 0
+            for gk, _, _ in group_defs:
+                gdf = work_df[work_df["_cmp_group"] == gk]
+                if gdf.empty:
+                    continue
+                if any(
+                    col in gdf.columns and gdf[col].notna().any() for col in value_cols
+                ):
+                    populated += 1
+            if populated < MIN_POPULATED_GROUPS:
+                print(
+                    f"    Skipped ({populated} populated group"
+                    f"{'' if populated == 1 else 's'}): "
+                    f"{output_path.stem}_{group_label}{source_suffix}"
+                )
+                continue
+
             fig, ax = create_figure(figsize=BOXPLOT_CONFIG["figsize"])
             if isinstance(ax, list):
                 ax = ax[0]
@@ -292,10 +324,93 @@ def _draw_categorical_comparison_boxplot(
             ax.set_xticklabels(all_tl, fontsize=FONT_SIZE_TICK - 1, ha="center")
             ax.set_xlim(-0.6, n_pos - 0.4)
 
+            # Welch's t-test between neighbouring groups, one bracket per
+            # bin, and a row per test in output/stats (2026-12-23 review).
+            ordered_keys = [gk for gk, _, _ in group_defs]
+            tested_pairs = (
+                compare_keys
+                if compare_keys is not None
+                else list(zip(ordered_keys, ordered_keys[1:]))
+            )
+            # One reference compared with many groups is drawn as markers over
+            # each group; a couple of pairs are drawn as brackets, which say
+            # more. Brackets stop being readable past a handful.
+            reference_keys = {first for first, _ in tested_pairs}
+            reference_style = len(tested_pairs) > 2 and len(reference_keys) == 1
+            flat = lambda text: str(text).replace(chr(10), " ")
+            brackets = []
+            marker_groups = {}
+            for first_key, second_key in tested_pairs:
+                for bin_num in group_bins:
+                    col = cfg["col_template"].format(n=bin_num, source=source)
+                    if col not in work_df.columns:
+                        continue
+                    vals_1 = work_df.loc[
+                        work_df["_cmp_group"] == first_key, col
+                    ].dropna().to_numpy(dtype=float)
+                    vals_2 = work_df.loc[
+                        work_df["_cmp_group"] == second_key, col
+                    ].dropna().to_numpy(dtype=float)
+                    result = welch_ttest(vals_1, vals_2)
+                    if result is None:
+                        continue
+                    record(
+                        result,
+                        family=title_base,
+                        figure=f"{output_path.stem}_{group_label}{source_suffix}",
+                        metric=cfg["ylabel"],
+                        source=source or "",
+                        bin=bin_num,
+                        bin_range_um=particle_bins[bin_num]["name"],
+                        group_1=flat(tick_label_map[first_key]),
+                        group_2=flat(tick_label_map[second_key]),
+                    )
+                    color = SENSOR_COLORS[all_bin_nums.index(bin_num) % len(SENSOR_COLORS)]
+                    if reference_style:
+                        entry = marker_groups.setdefault(
+                            second_key,
+                            {
+                                "x": x_pos[second_key],
+                                "top": float(
+                                    np.nanmax(
+                                        [
+                                            work_df.loc[
+                                                work_df["_cmp_group"] == second_key,
+                                                cfg["col_template"].format(n=b, source=source),
+                                            ].max()
+                                            for b in group_bins
+                                            if cfg["col_template"].format(n=b, source=source)
+                                            in work_df.columns
+                                        ]
+                                    )
+                                ),
+                                "tests": [],
+                            },
+                        )
+                        entry["tests"].append({"p": result["p"], "color": color})
+                    else:
+                        brackets.append(
+                            {
+                                "x_1": x_pos[first_key],
+                                "x_2": x_pos[second_key],
+                                "p": result["p"],
+                                "color": color,
+                            }
+                        )
+            if reference_style:
+                annotate_against_reference(
+                    ax,
+                    list(marker_groups.values()),
+                    reference_label=flat(tick_label_map[next(iter(reference_keys))]),
+                )
+            else:
+                annotate_pairs(ax, brackets)
+
             ax.set_xlabel(x_label, fontsize=FONT_SIZE_LABEL)
             ax.set_ylabel(cfg["ylabel"], fontsize=FONT_SIZE_LABEL)
             bin_lbl = group_label.replace("-", "–").replace("bin", "Bin ")
-            ax.set_title(
+            set_boxplot_title(
+                ax,
                 f"{title_base} — {bin_lbl}{source_note}\n{cfg['title_note']}",
                 fontsize=FONT_SIZE_TITLE,
                 fontweight=TITLE_FONTWEIGHT,
@@ -352,6 +467,7 @@ def _run_comparison_family(
     x_label: str,
     rh_data: "Optional[pd.DataFrame]" = None,
     temp_filter: "Optional[Tuple[float, float]]" = None,
+    compare_keys: "Optional[List[Tuple[str, str]]]" = None,
 ) -> None:
     """Loop over the three comparison metrics and call the shared drawing function."""
     for cfg_key, file_metric in _COMPARISON_METRICS:
@@ -367,6 +483,7 @@ def _run_comparison_family(
             x_label=x_label,
             rh_data=rh_data,
             temp_filter=temp_filter,
+            compare_keys=compare_keys,
         )
 
 
@@ -435,7 +552,7 @@ def plot_spray_pattern_comparison_boxplots(
 HEAD_TYPE_GROUP_DEFS: "List[_GroupDef]" = [
     (
         "Standard",
-        "Standard",
+        config_label("Standard"),
         lambda ck: (
             "_Pepco" not in ck
             and "_FilterWand" not in ck
@@ -447,34 +564,34 @@ HEAD_TYPE_GROUP_DEFS: "List[_GroupDef]" = [
     ),
     (
         "Pepco_Wide",
-        "Pepco\nWide",
+        config_label("Pepco", "Wide"),
         lambda ck: "_Pepco_Wide_BathDoorOpen_" in ck and "_FanOff" in ck and "_Mannequin" not in ck,
     ),
     (
         "Pepco_Narrow",
-        "Pepco\nNarrow",
+        config_label("Pepco", "Narrow"),
         lambda ck: (
             "_Pepco_Narrow_BathDoorOpen_" in ck and "_FanOff" in ck and "_Mannequin" not in ck
         ),
     ),
     (
         "FilterWand",
-        "Filter\nWand",
+        config_label("FilterWand"),
         lambda ck: "_FilterWand_" in ck and "_BathDoorOpen_" in ck and "_FanOff" in ck,
     ),
     (
         "Used_rainfall",
-        "Used\nRainfall",
+        config_label("Used", "rainfall"),
         lambda ck: "_Used_rainfall_BathDoorOpen_" in ck and "_FanOff" in ck,
     ),
     (
         "Used_12Nozzle",
-        "Used\n12Nozzle",
+        config_label("Used", "12Nozzle"),
         lambda ck: "_Used_12Nozzle_BathDoorOpen_" in ck and "_FanOff" in ck,
     ),
     (
         "Used_SingleWide",
-        "Used\nSingleWide",
+        config_label("Used", "SingleWide"),
         lambda ck: (
             (
                 "_Used_SingleWide_BathDoorOpen_" in ck
@@ -486,9 +603,15 @@ HEAD_TYPE_GROUP_DEFS: "List[_GroupDef]" = [
     ),
     (
         "Used_SingleNarrow",
-        "Used\nSingleNarrow",
+        config_label("Used", "SingleNarrow"),
         lambda ck: "_Used_SingleNarrow_BathDoorOpen_" in ck and "_FanOff" in ck,
     ),
+]
+#: Every head and setting against Shower Head 1, the reference: a chain of
+#: neighbours would compare, say, Shower Head 2 with Shower Head 4 rainfall,
+#: which is not a comparison anyone asked for.
+HEAD_TYPE_COMPARE_KEYS = [
+    ("Standard", key) for key, _, _ in HEAD_TYPE_GROUP_DEFS if key != "Standard"
 ]
 HEAD_TYPE_TITLE = "Shower Head Type Effect"
 HEAD_TYPE_XLABEL = "Shower Head Configuration"
@@ -524,6 +647,7 @@ def plot_shower_head_comparison_boxplots(
         x_label=HEAD_TYPE_XLABEL,
         rh_data=rh_data,
         temp_filter=HEAD_TYPE_TEMP_FILTER,
+        compare_keys=HEAD_TYPE_COMPARE_KEYS,
     )
 
 
@@ -532,21 +656,18 @@ def plot_shower_head_comparison_boxplots(
 # ---------------------------------------------------------------------------
 
 MANNEQUIN_GROUP_DEFS: "List[_GroupDef]" = [
+    # No-mannequin and mannequin arms of the same spray setting sit next to
+    # each other, so the comparison reads left to right (Dustin Poppendieck,
+    # 2026-12-23). The Pepco Wide arms were dropped: no mannequin experiment
+    # was run with that setting, so both boxes were empty. Both pairs are
+    # Shower Head 4, matching the tick labels: the narrow groups used to admit
+    # Shower Head 3 narrow as well, which would have mixed two heads in one
+    # box.
     (
         "No_Mannequin_Narrow",
-        "No Mannequin\nNarrow",
+        "No Mannequin\n" + config_label("Used", "SingleNarrow", separator=" "),
         lambda ck: (
-            ("_Pepco_Narrow_" in ck or "_Used_SingleNarrow_" in ck)
-            and "_Mannequin" not in ck
-            and "_BathDoorOpen_" in ck
-            and "_FanOff" in ck
-        ),
-    ),
-    (
-        "No_Mannequin_Wide",
-        "No Mannequin\nWide",
-        lambda ck: (
-            "_Pepco_Wide_" in ck
+            "_Used_SingleNarrow_" in ck
             and "_Mannequin" not in ck
             and "_BathDoorOpen_" in ck
             and "_FanOff" in ck
@@ -554,21 +675,37 @@ MANNEQUIN_GROUP_DEFS: "List[_GroupDef]" = [
     ),
     (
         "Mannequin_Narrow",
-        "With Mannequin\nNarrow",
+        "With Mannequin\n" + config_label("Used", "SingleNarrow", separator=" "),
         lambda ck: (
-            ("_Pepco_Narrow_" in ck or "_Used_SingleNarrow_" in ck)
+            "_Used_SingleNarrow_" in ck
             and "_Mannequin_BathDoorOpen_" in ck
             and "_FanOff" in ck
         ),
     ),
     (
-        "Mannequin_Wide",
-        "With Mannequin\nWide",
-        lambda ck: "_Pepco_Wide_" in ck and "_Mannequin_BathDoorOpen_" in ck and "_FanOff" in ck,
+        "No_Mannequin_Rainfall",
+        "No Mannequin\n" + config_label("Used", "rainfall", separator=" "),
+        lambda ck: (
+            "_Used_rainfall_" in ck
+            and "_Mannequin" not in ck
+            and "_BathDoorOpen_" in ck
+            and "_FanOff" in ck
+        ),
+    ),
+    (
+        "Mannequin_Rainfall",
+        "With Mannequin\n" + config_label("Used", "rainfall", separator=" "),
+        lambda ck: "_Used_rainfall_Mannequin_BathDoorOpen_" in ck and "_FanOff" in ck,
     ),
 ]
-MANNEQUIN_TITLE = "Mannequin Presence Effect by Head Geometry"
-MANNEQUIN_XLABEL = "Mannequin / Head Geometry"
+#: Only the two within-setting comparisons; the axis holds them side by side,
+#: so neighbouring groups are not all comparable.
+MANNEQUIN_COMPARE_KEYS = [
+    ("No_Mannequin_Narrow", "Mannequin_Narrow"),
+    ("No_Mannequin_Rainfall", "Mannequin_Rainfall"),
+]
+MANNEQUIN_TITLE = "Mannequin Presence Effect by Spray Setting"
+MANNEQUIN_XLABEL = "Mannequin presence and spray setting"
 MANNEQUIN_TEMP_FILTER = (36.0, 42.0)
 
 
@@ -580,7 +717,9 @@ def plot_mannequin_comparison_boxplots(
 ) -> None:
     """Boxplots comparing with-mannequin vs. without-mannequin conditions.
 
-    Fixed conditions: Pepco head, W36–42 °C, bath door open, fan off.
+    Fixed conditions: Shower Head 4, W36–42 °C, bath door open, fan off.
+    Each spray setting contributes a no-mannequin and a with-mannequin box,
+    drawn side by side.
     Produces fifteen figures: 3 metrics × 3 bin groups, with the two
     lambda-dependent metrics (E_total, other process rate) split outside/entry.
 
@@ -600,6 +739,7 @@ def plot_mannequin_comparison_boxplots(
         x_label=MANNEQUIN_XLABEL,
         rh_data=rh_data,
         temp_filter=MANNEQUIN_TEMP_FILTER,
+        compare_keys=MANNEQUIN_COMPARE_KEYS,
     )
 
 
@@ -777,6 +917,7 @@ def plot_condition_dose_comparison_boxplot(
     x_label: str,
     rh_data: "Optional[pd.DataFrame]" = None,
     temp_filter: "Optional[Tuple[float, float]]" = None,
+    compare_keys: "Optional[List[Tuple[str, str]]]" = None,
 ) -> None:
     """Inhaled-dose version of one condition-comparison family.
 
@@ -811,4 +952,5 @@ def plot_condition_dose_comparison_boxplot(
         x_label=x_label,
         rh_data=rh_data,
         temp_filter=temp_filter,
+        compare_keys=compare_keys,
     )

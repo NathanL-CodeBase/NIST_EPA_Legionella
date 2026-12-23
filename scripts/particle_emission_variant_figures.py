@@ -13,9 +13,6 @@ does not recompute p, beta, or E. Run particle_decay_analysis.py first.
    event per variant over time, with a whisker showing the metric's std, for
    three comparison pairs:
        entry_outside      E(t)2 vs. E(t)1 -- the dual air-change-rate bracket
-       outside_adjusted   E(t)3 vs. E(t)1 -- ratio-corrected vs. raw/fleet
-                           concentration series (pre-cutover events only,
-                           since E(t)3 is NaN after the room-correction cutover)
        outside_bathroom   E(t)4 vs. E(t)1 -- bedroom+bathroom vs. bedroom-only
                            control volume (E figure only -- beta_other has no
                            volume term, so its value is identical to the
@@ -43,14 +40,10 @@ click-to-hide legend, hover enabled) via src.plot_style.style_moduair_figure.
 Output Files:
     output/plots/particle/beta_other_entry_outside_bin{N}.html     (12 figures)
     output/plots/particle/emission_entry_outside_bin{N}.html       (12 figures)
-    output/plots/particle/beta_other_outside_adjusted_bin{N}.html  (12 figures)
-    output/plots/particle/emission_outside_adjusted_bin{N}.html    (12 figures)
     output/plots/particle/emission_outside_bathroom_bin{N}.html    (12 figures)
     (5 figures per bin: 2 beta_other + 3 emission; beta_other_outside_bathroom
     is dropped since beta_other has no volume term -- see COMPARISON_PAIRS
     above)
-    output/plots/penetration_summary.png, deposition_summary_{outside,entry}.png,
-        emission_summary_{outside,entry}.png
     output/plots/emission_etotal_boxplot_{bin0-2,bin3-6,bin7-11}_{outside,entry}.png,
         other_process_rate_boxplot_..., emission_rate_boxplot_...,
         penetration_factor_boxplot_{bin0-2,bin3-6,bin7-11}.png
@@ -64,9 +57,13 @@ Author: Nathan Lima
 Institution: National Institute of Standards and Technology (NIST)
 Created: 2026-09-18
 Update log:
+    2026-12-23  Flow-rate window widened to 4.1-5.9 LPM so the 5.8 LPM
+        rainfall setting is included.
+    2026-12-23  Dropped the outside_adjusted pair and the summary bar charts;
+        comparison boxplots now carry Welch t-test brackets (2026-12-23 review).
     2026-09-18  Initial version (entry vs. outside comparison figures only).
     2026-09-22  Renamed from particle_beta_emission_source_figures.py. Added
-        the outside_adjusted (E1 vs. E3) and outside_bathroom (E1 vs. E4)
+        the outside_bathroom (E1 vs. E4)
         comparison figure pairs. Folded in particle_decay_analysis.py's
         _generate_summary_plots (summary bar charts, fixed/metric-axis
         boxplots, and the 5 condition-comparison families), which now reads
@@ -101,7 +98,8 @@ from scipy.stats import ttest_rel
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import src.sig_figs as sf  # noqa: E402
-from src.data_paths import get_data_root  # noqa: E402
+from src.data_paths import get_data_root
+from src.stats_tests import start_recording, write_recording  # noqa: E402
 from src.particle_calculations import PARTICLE_BINS  # noqa: E402
 from src.particle_room_correction import ROOM_CUTOVER  # noqa: E402
 from src.plot_style import (  # noqa: E402
@@ -129,9 +127,11 @@ _LAMBDA_SOURCES = ("entry", "outside")
 # (variant_a, variant_b, filename pair stem). Each pair reuses the same
 # make_figure/compute_variant_change/make_summary_div machinery -- only the
 # two column names being compared change.
+# The outside_adjusted pair (E(t)3, the ratio-corrected pre-cutover series)
+# was dropped on 2026-12-23: every analysis event is now 2026-06-03 or later,
+# so E(t)3 is NaN throughout and both figures were empty.
 COMPARISON_PAIRS = [
     ("entry", "outside", "entry_outside"),
-    ("outside", "adjusted", "outside_adjusted"),
     ("outside", "bathroom", "outside_bathroom"),
 ]
 
@@ -196,7 +196,12 @@ CUTOVER_LABEL_COLOR = "gray"
 # figures.  The Excel results file (and the per-event pm_decay figures)
 # retain all events regardless of flow rate.
 FLOW_RATE_MIN: float = 4.1  # LPM (inclusive)
-FLOW_RATE_MAX: float = 5.6  # LPM (inclusive)
+# Raised from 5.6 to 5.9 on 2026-12-23. The rainfall setting of Shower Head 4
+# runs at 5.8 LPM, so the old cap silently dropped all 16 rainfall experiments
+# (17 of the 50 analysis events), including one whole arm of the mannequin
+# comparison. Every comparison here holds the head and setting fixed, so flow
+# rate is constant within a pair and the wider window does not mix settings.
+FLOW_RATE_MAX: float = 5.9  # LPM (inclusive)
 
 
 # =============================================================================
@@ -530,6 +535,105 @@ def make_figure(
 # =============================================================================
 
 
+
+# ---------------------------------------------------------------------------
+# Entry against outside, 1:1 correlation (report figure)
+# ---------------------------------------------------------------------------
+
+#: Metrics drawn as entry-against-outside correlations, with axis text.
+CORRELATION_METRICS = {
+    "beta": {
+        "entry_col": "bin{bin}_entry_beta_other (h-1)",
+        "outside_col": "bin{bin}_outside_beta_other (h-1)",
+        "label": "Aerosol loss rate, " + chr(946) + "$_{loss}$ (h$^{-1}$)",
+        "stem": "beta_loss",
+    },
+    "E_total": {
+        "entry_col": "bin{bin}_entry_E_total (#)",
+        "outside_col": "bin{bin}_outside_E_total (#)",
+        "label": "Emitted particle count, E$_{total}$ (#)",
+        "stem": "emission_etotal",
+    },
+}
+
+CORRELATION_DPI = 600
+
+
+def make_correlation_figure(
+    df: pd.DataFrame, bin_index: int, metric_key: str, output_path: Path
+) -> None:
+    """Write the entry-against-outside 1:1 correlation for one bin and metric.
+
+    The two air-change-rate sources bracket the same experiment, so plotting
+    them against each other shows how far the choice of source moves the
+    result. Entry is on the x axis and outside on the y axis, with a 1:1
+    line; a point above the line means the outside air change rate gave the
+    larger value (Dustin Poppendieck, 2026-12-23).
+
+    Parameters
+    ----------
+    df : pd.DataFrame
+        all_results rows.
+    bin_index : int
+        Particle-size bin.
+    metric_key : str
+        Key into CORRELATION_METRICS.
+    output_path : Path
+        PNG path; an existing file is not overwritten.
+    """
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    from src.plot_style import apply_style
+
+    spec = CORRELATION_METRICS[metric_key]
+    if output_path.exists():
+        print(f"  Skipped (exists): {output_path.name}")
+        return
+    entry_col = spec["entry_col"].format(bin=bin_index)
+    outside_col = spec["outside_col"].format(bin=bin_index)
+    if entry_col not in df.columns or outside_col not in df.columns:
+        print(f"  [WARN] {output_path.name}: columns missing; skipped")
+        return
+    pair = df[[entry_col, outside_col]].apply(pd.to_numeric, errors="coerce").dropna()
+    if len(pair) < 3:
+        print(f"  [WARN] {output_path.name}: {len(pair)} paired value(s); skipped")
+        return
+    x = pair[entry_col].to_numpy(dtype=float)
+    y = pair[outside_col].to_numpy(dtype=float)
+
+    apply_style()
+    fig, ax = plt.subplots(figsize=(7.5, 7.5))
+    ax.plot(x, y, linestyle="none", marker="o", markersize=6, color="#0072B2",
+            alpha=0.85, label=f"Experiments (n = {len(pair)})")
+    low = float(min(x.min(), y.min()))
+    high = float(max(x.max(), y.max()))
+    pad = 0.05 * (high - low) if high > low else 1.0
+    limits = (low - pad, high + pad)
+    ax.plot(limits, limits, linestyle="--", linewidth=1.2, color="#D55E00", label="1:1")
+    ratio = float(np.median(y[x != 0] / x[x != 0])) if np.any(x != 0) else float("nan")
+    correlation = float(np.corrcoef(x, y)[0, 1])
+    ax.set_xlim(*limits)
+    ax.set_ylim(*limits)
+    ax.set_aspect("equal", adjustable="box")
+    info = PARTICLE_BINS[bin_index]
+    ax.set_title(f"{info['min']} µm to {info['max']} µm", loc="left", fontsize=14)
+    ax.set_xlabel(f"Entry " + chr(955) + f": {spec['label']}", fontsize=14)
+    ax.set_ylabel(f"Outside " + chr(955) + f": {spec['label']}", fontsize=14)
+    ax.tick_params(labelsize=12)
+    ax.annotate(
+        f"r = {correlation:.2f}\nmedian outside/entry = {ratio:.2f}",
+        xy=(0.04, 0.96), xycoords="axes fraction", va="top", ha="left", fontsize=12,
+    )
+    ax.legend(loc="lower right", fontsize=12)
+    fig.tight_layout()
+    fig.savefig(output_path, dpi=CORRELATION_DPI)
+    plt.close(fig)
+    print(f"  Correlation figure: {output_path}")
+
+
 def generate_summary_plots(results_df: pd.DataFrame, output_dir: Path, start_date: str | None = None) -> None:
     """
     Generate the summary bar charts and boxplot families (outside/entry, E1/E2
@@ -570,17 +674,14 @@ def generate_summary_plots(results_df: pd.DataFrame, output_dir: Path, start_dat
     try:
         from src.plot_particle import (
             plot_deposition_rate_boxplot,
-            plot_deposition_summary,
             plot_door_comparison_boxplots,
             plot_emission_boxplot,
             plot_emission_etotal_by_metric_boxplot,
             plot_emission_etotal_by_showerhead_boxplot,
             plot_emission_rate_boxplot,
-            plot_emission_summary,
             plot_fan_comparison_boxplots,
             plot_mannequin_comparison_boxplots,
             plot_penetration_factor_boxplot,
-            plot_penetration_summary,
             plot_shower_head_comparison_boxplots,
             plot_spray_pattern_comparison_boxplots,
         )
@@ -613,20 +714,9 @@ def generate_summary_plots(results_df: pd.DataFrame, output_dir: Path, start_dat
     # Bar-chart summary plots (no RH annotation needed). Penetration is
     # lambda-independent (one file); deposition and emission are
     # lambda-dependent and each produce an _outside/_entry pair.
-    for plot_func, filename, has_source in [
-        (plot_penetration_summary, "penetration_summary.png", False),
-        (plot_deposition_summary, "deposition_summary.png", True),
-        (plot_emission_summary, "emission_summary.png", True),
-    ]:
-        try:
-            plot_func(results_df, PARTICLE_BINS, plot_dir / filename)
-            if has_source:
-                stem, suffix = filename.rsplit(".", 1)
-                print(f"  Generated: {stem}_{{outside,entry}}.{suffix}")
-            else:
-                print(f"  Generated: {filename}")
-        except Exception as e:
-            print(f"  Error generating {filename}: {e}")
+    # The penetration, deposition and emission bar-chart summaries were
+    # dropped on 2026-12-23: the boxplot families below carry the same values
+    # with their spread, and the summary bars duplicated them.
 
     # ── emission E_total vs. continuous metric ──────────────────────────────
     # Add per-event computed columns to a local copy so results_df is not mutated.
@@ -858,6 +948,27 @@ def main() -> None:
             "figures are not filtered."
         ),
     )
+    parser.add_argument(
+        "--report-bin",
+        type=int,
+        default=3,
+        help="Report example bin (default 3)",
+    )
+    parser.add_argument(
+        "--correlation-bins",
+        type=int,
+        nargs="+",
+        default=[1, 3],
+        help=(
+            "Bins for the entry-against-outside correlation figures. Default 1 and 3: "
+            "the V2 draft shows bin 1 (0.46 um to 0.66 um) and bin 3 is the report bin"
+        ),
+    )
+    parser.add_argument(
+        "--date",
+        default=None,
+        help="ISO date prefix for the correlation figure filenames (default today)",
+    )
     args = parser.parse_args()
 
     output_dir = Path(args.output_dir) if args.output_dir else get_data_root() / "output"
@@ -885,7 +996,20 @@ def main() -> None:
                 make_figure(df, bin_index, metric_key, variant_a, variant_b, pair_stem, output_path)
                 print(f"  Saved {output_path.name}")
 
+    print("\nBuilding entry-against-outside correlation figures...")
+    date_tag = args.date or pd.Timestamp.today().strftime("%Y-%m-%d")
+    for bin_index in args.correlation_bins:
+        for metric_key, spec in CORRELATION_METRICS.items():
+            make_correlation_figure(
+                df,
+                bin_index,
+                metric_key,
+                figure_dir / f"{date_tag}_{spec['stem']}_entry_vs_outside_bin{bin_index}.png",
+            )
+
+    start_recording(output_dir / "stats")
     generate_summary_plots(df, output_dir, start_date=args.start_date)
+    write_recording("stats_tests_emission")
 
     print("\n" + "=" * 70)
     print("Done")

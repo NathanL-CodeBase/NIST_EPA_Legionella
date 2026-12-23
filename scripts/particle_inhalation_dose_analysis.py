@@ -22,7 +22,7 @@ blended into one series):
       C_room throughout. The output columns keep the "croom" key
       (bin{n}_croom_inhaled_dose) for the downstream readers.
     A static 600 dpi figure of N_total,Bed1 and N_total,zone for one bin
-    (report Fig. 12, bin 2 by default) is written with --report-bin.
+    (report Fig. 12, bin 3 by default) is written with --report-bin.
 Requires the unified event registry (scripts/event_registry.py);
 duration-excluded and otherwise-excluded events are skipped, matching
 scripts/particle_decay_analysis.py's convention.
@@ -385,7 +385,7 @@ def run_inhalation_dose_analysis(
     output_dir: Optional[Path] = None,
     apply_sig_figs: bool = True,
     aerosol_zone: str = DEFAULT_AEROSOL_ZONE,
-    report_bin: int = 2,
+    report_bin: int = 3,
     figure_date: Optional[str] = None,
 ) -> pd.DataFrame:
     """
@@ -470,8 +470,8 @@ def main() -> None:
     parser.add_argument("--aerosol-zone", choices=AEROSOL_ZONE_MODES,
                         default=DEFAULT_AEROSOL_ZONE,
                         help="bed_bath (default, C_zone) or bedroom (C_room)")
-    parser.add_argument("--report-bin", type=int, default=2,
-                        help="Bin for the static report figure (default 2)")
+    parser.add_argument("--report-bin", type=int, default=3,
+                        help="Bin for the static report figure (default 3)")
     parser.add_argument("--date", default=None,
                         help="ISO date prefix for the static report figure (default today)")
     args = parser.parse_args()

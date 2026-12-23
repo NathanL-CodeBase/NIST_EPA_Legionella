@@ -6,21 +6,29 @@ Event-Range Boxplot Figures
 
 Generate emission_etotal boxplot figures for specific event number ranges.
 
-Mannequin impacts:
-  - events 317-327 versus 329-348
-  - events 295-307 versus 309-315
+Every comparison here is Shower Head 4 at 38 C, bath door open, fan off, so
+the groups differ only in the stated condition. Event numbers pick out the
+contiguous runs; the figures are labelled by condition.
 
-Shower head settings:
-  - events 277-281 versus 283-286 versus 295-307
+Mannequin presence:
+  - single narrow: events 329-348 (no mannequin, n=20) versus 317-327 (n=11)
+  - rainfall: events 295-307 (no mannequin, n=13) versus 309-315 (n=7)
 
-Figures use emission_etotal metric, temperature filter 36-42 C, and outside/entry
-air-change-rate sources. Output is saved to results/figures/.
+Spray setting, no mannequin:
+  - single narrow (277-281, n=5), single wide (283-286, n=4),
+    rainfall (295-307, n=13)
+
+Figures use the emission_etotal metric, a 36-42 C temperature filter, and the
+outside and entry air-change-rate sources. Output goes to output/plots/.
 
 Author: Nathan Lima
 Institution: National Institute of Standards and Technology (NIST)
 Created: 2026-09-24
 Update log:
   2026-09-24  Initial version.
+  2026-12-23  Groups labelled by condition instead of event number, the
+      no-mannequin arm drawn first in each pair, and the output stems renamed
+      to say what is compared (Dustin Poppendieck review, 2026-12-23).
 """
 
 import re
@@ -32,10 +40,12 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from src.data_paths import get_data_root
+from src.stats_tests import start_recording, write_recording  # noqa: E402
 from src.particle_calculations import PARTICLE_BINS
 from src.plot_comparison import _draw_categorical_comparison_boxplot
 from src.plot_particle_boxplots import _TEMP_BOXPLOT_CONFIG, _extract_config_temp
 from src.plot_style import apply_style
+from src.shower_heads import config_label
 
 _UNIT_SUFFIX_RE = re.compile(r" \([^)]*\)$")
 
@@ -81,7 +91,8 @@ def _make_group_defs(df, ranges):
         # filter_fn receives config_key string
         def _fn(ck, s=config_set):
             return str(ck) in s
-        group_defs.append((label, label.replace("_", " "), _fn))
+        key = label.replace("\n", " ").replace(" ", "_")
+        group_defs.append((key, label, _fn))
     return group_defs
 
 
@@ -142,41 +153,52 @@ def main():
     df_temp = df[df.apply(lambda r: _temp_in_range(r, 36.0, 42.0), axis=1)].copy()
     print(f"  {len(df_temp)} rows after temperature filter")
 
-    # Mannequin impacts comparison 1
-    print("\nMannequin impacts: events 317-327 vs 329-348")
-    ranges1 = [("317-327", 317, 327), ("329-348", 329, 348)]
+    start_recording(output_dir / "stats")
+
+    # Mannequin presence, single narrow: no mannequin first
+    print("\nMannequin presence, single narrow (329-348 vs 317-327)")
     _plot_event_range_comparison(
         df_temp,
-        ranges1,
-        title_base="Mannequin Impacts — Emission",
-        x_label="Event Range",
-        stem_prefix="mannequin_impacts_317-327_vs_329-348",
+        [
+            (f"No Mannequin\n{config_label('Used', 'SingleNarrow', separator=' ')}", 329, 348),
+            (f"With Mannequin\n{config_label('Used', 'SingleNarrow', separator=' ')}", 317, 327),
+        ],
+        title_base="Mannequin Presence, Single Narrow — Emission",
+        x_label="Mannequin presence",
+        stem_prefix="mannequin_single_narrow",
         plot_dir=plot_dir,
     )
 
-    # Mannequin impacts comparison 2
-    print("\nMannequin impacts: events 295-307 vs 309-315")
-    ranges2 = [("295-307", 295, 307), ("309-315", 309, 315)]
+    # Mannequin presence, rainfall: no mannequin first
+    print("\nMannequin presence, rainfall (295-307 vs 309-315)")
     _plot_event_range_comparison(
         df_temp,
-        ranges2,
-        title_base="Mannequin Impacts — Emission",
-        x_label="Event Range",
-        stem_prefix="mannequin_impacts_295-307_vs_309-315",
+        [
+            (f"No Mannequin\n{config_label('Used', 'rainfall', separator=' ')}", 295, 307),
+            (f"With Mannequin\n{config_label('Used', 'rainfall', separator=' ')}", 309, 315),
+        ],
+        title_base="Mannequin Presence, Rainfall — Emission",
+        x_label="Mannequin presence",
+        stem_prefix="mannequin_rainfall",
         plot_dir=plot_dir,
     )
 
-    # Shower head settings
-    print("\nShower head settings: 277-281 vs 283-286 vs 295-307")
-    ranges3 = [("277-281", 277, 281), ("283-286", 283, 286), ("295-307", 295, 307)]
+    # Spray setting, no mannequin
+    print("\nSpray setting, no mannequin (277-281 vs 283-286 vs 295-307)")
     _plot_event_range_comparison(
         df_temp,
-        ranges3,
-        title_base="Shower Head Settings — Emission",
-        x_label="Event Range",
-        stem_prefix="shower_head_settings_277-281_vs_283-286_vs_295-307",
+        [
+            (config_label("Used", "SingleNarrow"), 277, 281),
+            (config_label("Used", "SingleWide"), 283, 286),
+            (config_label("Used", "rainfall"), 295, 307),
+        ],
+        title_base="Spray Setting, Shower Head 4 — Emission",
+        x_label="Spray setting",
+        stem_prefix="head4_spray_setting",
         plot_dir=plot_dir,
     )
+
+    write_recording("stats_tests_event_ranges")
 
     print("\nDone. Figures saved to:", plot_dir)
 

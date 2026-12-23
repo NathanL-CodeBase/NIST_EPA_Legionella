@@ -378,6 +378,36 @@ $$N_{total} = \sum_{t = 0}^{130\,\text{min}} Q_{resp} \left[C(t) - C_{background
 
 $C_{background}$ is the mean concentration over the 15 minutes before shower on, and the sum runs from shower on to 130 min after (the 10-minute shower and 2 hours). Two series are computed and never blended: `quantaq`, from MOD-PM-00195 at the Bed 1 position for every event, and `croom`, which holds C_zone (C_room before 2026-06-26 01:00) for 2026-06-03 to 2026-07-16 only. Excluded events are skipped. In the 2026-12-23 run, 62 events after 2026-06-03 have a zone value and 54 have both for bin 2; the mean absolute difference is 17 % of the Bed 1 value, the mean signed difference is +11 %, and the zone value is the larger of the two for 43 of the 54 pairs. `--report-bin` writes the static report figure (Fig. 12) as `plots/particle/{date}_inhaled_count_bed1_vs_zone_bin{N}.png` at 600 dpi.
 
+### 3.4.9 Significance Testing
+
+Added 2026-12-23. Two questions are answered separately.
+
+**Between conditions.** Each comparison boxplot (mannequin, spray setting,
+shower head, door position, fan) runs Welch's t-test between the groups it
+draws, per particle-size bin. Welch rather than Student, because the groups
+differ in size (7 to 38 experiments) and in spread. Which pairs are tested is
+explicit per family (`compare_keys`): the mannequin family tests the two
+within-setting pairs, and the shower-head family tests every head against
+Shower Head 1. A figure with two pairs carries brackets with the p value; one
+with a reference and many groups carries a marker above each group, since
+brackets stop being readable past a handful.
+
+**Between bins.** The same experiments supply every bin, so
+`scripts/bin_size_significance.py` uses a paired t-test on the per-event
+differences, both between adjacent bins and between each bin and the report
+bin. In the 2026-12-23 run, 111 of 135 paired tests are significant at
+p < 0.05: the metrics do separate by size.
+
+No multiple-comparison correction is applied. Each table reports the test
+count so a Bonferroni or Benjamini-Hochberg threshold can be applied by the
+reader; with these group sizes the tests are exploratory.
+
+Output: `output/stats/stats_tests_{emission,inhaled_dose,event_ranges,bin_size}.csv`
+and the matching `.md` tables, each row carrying the figure, bin, both group
+names, n, means, percent difference, t, degrees of freedom, p and marker.
+
+---
+
 ---
 
 ## 3.5 Environmental Conditions Analysis
@@ -454,9 +484,9 @@ Two monitor-level exclusions are permanent rather than per-event. MOD-PM-00401 r
 
 ### 3.6.2 Flow Rate Filter for Summary Figures
 
-For summary boxplots and categorical comparisons, events with measured flow outside 4.1 L min⁻¹ to 5.6 L min⁻¹ are excluded, so that head type or water temperature effects are not confounded with flow rate. The filter does not affect per-event time-series figures or the event registry.
+For summary boxplots and categorical comparisons, events with measured flow outside 4.1 L min⁻¹ to 5.9 L min⁻¹ are excluded, so that head type or water temperature effects are not confounded with flow rate. The filter does not affect per-event time-series figures or the event registry.
 
-`scripts/export_config_timeseries_fleet.py` treats flow differently on purpose: standard flow and 4.1 L min⁻¹ to 5.6 L min⁻¹ tagged events are pooled under the base configuration key, while restricted-flow events are reported as separate groups.
+`scripts/export_config_timeseries_fleet.py` treats flow differently on purpose, and keeps its own 4.1 L min⁻¹ to 5.6 L min⁻¹ lumping range (`FLOW_RATE_LUMP_MIN`/`MAX`), which is not the figure filter above: standard flow and 4.1 L min⁻¹ to 5.6 L min⁻¹ tagged events are pooled under the base configuration key, while restricted-flow events are reported as separate groups.
 
 ### 3.6.3 Registry Exclusion Flag and the Fleet Exports
 
@@ -538,6 +568,7 @@ Older figures and workbooks were produced by methods that are no longer the defa
 | 2026-12-09 | Joint bounded least-squares fit of p and β on the 1 h to 2 h decay (Eq. (3-9)); bounds from Lai and Nazaroff (2000). |
 | 2026-12-10 | Events limited to 2026-06-03 on; `pre_shower` trial, then the two-step fit as default. |
 | 2026-12-14 | λ from the offset-corrected bedroom plus bathroom zone, 1 h to 2 h after shower off. |
+| 2026-12-23 | Figures moved to sans serif and the comparison-boxplot headers removed; report example bin moved from bin 2 to bin 3 (1.0 um to 1.3 um); shower heads labelled Shower Head 1 to 4 (`src/shower_heads.py`); Welch t-tests on every comparison figure and paired t-tests between bins (`src/stats_tests.py`, `scripts/bin_size_significance.py`, written to `output/stats/`); flow-rate window widened to 4.1-5.9 LPM so the 5.8 LPM rainfall setting is included; figures with fewer than two populated groups are no longer written; the E(t)3 comparison pair, the summary bar charts, the inhaled-dose ACR and beta families and the zone series in the dose boxplots were dropped; entry-against-outside 1:1 correlation figures added. |
 | 2026-12-23 | Indoor series is C_zone (V2 Equation 1) from 2026-06-26 01:00, with the per-event `aerosol_monitors` flag; E(t)1, E(t)2 move to the 52.9903 m³ zone volume and E(t)4 to 36.1086 m³; `--aerosol-zone` on `particle_decay_analysis.py` and `particle_inhalation_dose_analysis.py`, `--reference` on `moduair_cave_ratio.py`. |
 
 ---

@@ -18,7 +18,7 @@ because the standard error of a bounded parameter is not meaningful
 (src/particle_calculations.py, fit_beta_then_p). Fits rejected by the decay
 R^2 check are NaN and are not drawn.
 
-The 0.66 um to 1.0 um bin (bin 2) goes in the report body; the other bins are
+The 1.0 um to 1.3 um bin (bin 3) goes in the report body; the other bins are
 for the supporting information.
 
 Output Files:

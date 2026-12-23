@@ -16,6 +16,7 @@ the activated project environment:
     python run_analysis_workflow.py
     python run_analysis_workflow.py --start-at particle_decay_analysis
     python run_analysis_workflow.py --list
+    python run_analysis_workflow.py --clean          # wipe output/ first, then rebuild
 
 Update log:
     2026-12-16  Steps run with sys.executable instead of "conda activate epa_mh && python",
@@ -25,6 +26,8 @@ Update log:
         reproduces every report figure and output. Removed
         --entry-stop (ignored by the default bed_bath CO2 zone). rh_temp_other_analysis
         runs with --replot so existing figures are redrawn. Added --start-at and --list.
+    2026-12-23  Added --clean (wipe output/, keeping the dated *_pre_zone and
+        *_pre_fit snapshots) and the bin_size_significance step.
     2026-12-23  co2_lambda_source_figure runs with --png so report Fig. 13 is written,
         and particle_parameter_timeseries_figures was added for report Fig. 14 and
         Fig. 15. The C_zone aerosol zone (report Equation 1) is the default for
@@ -76,6 +79,7 @@ STEPS: list[tuple[str, list[str]]] = [
     ("scripts/boxplot_event_ranges.py", []),
     ("scripts/particle_inhalation_dose_analysis.py", []),
     ("scripts/particle_inhalation_dose_boxplots.py", []),
+    ("scripts/bin_size_significance.py", []),
     ("scripts/export_config_timeseries.py", []),
     ("scripts/export_config_timeseries_fleet.py", []),
     ("scripts/export_config_timeseries_fleet.py", ["--c-room"]),
@@ -91,6 +95,46 @@ def _step_names() -> list[str]:
             name = f"{name}_{extra[0].lstrip('-').replace('-', '_')}"
         names.append(name)
     return names
+
+
+#: Files kept by --clean: dated snapshots taken before a reprocessing run.
+CLEAN_KEEP_PATTERNS = ("*_pre_zone.*", "*_pre_fit.*")
+
+
+def clean_output(output_dir: Path, keep_patterns=CLEAN_KEEP_PATTERNS) -> int:
+    """Delete the contents of the output directory, keeping dated snapshots.
+
+    Parameters
+    ----------
+    output_dir : Path
+        The output directory, normally data_root/output.
+    keep_patterns : sequence of str
+        Glob patterns, matched against each file name; a match is kept.
+
+    Returns
+    -------
+    int
+        Number of files deleted.
+    """
+    import fnmatch
+    import shutil
+
+    if not output_dir.exists():
+        print(f"Nothing to clean: {output_dir} does not exist")
+        return 0
+    kept, removed = 0, 0
+    for path in sorted(output_dir.rglob("*"), key=lambda p: len(p.parts), reverse=True):
+        if path.is_dir():
+            if not any(path.iterdir()):
+                path.rmdir()
+            continue
+        if any(fnmatch.fnmatch(path.name, pattern) for pattern in keep_patterns):
+            kept += 1
+            continue
+        path.unlink()
+        removed += 1
+    print(f"Cleaned {output_dir}: {removed} file(s) deleted, {kept} snapshot(s) kept")
+    return removed
 
 
 def _get_log_dir() -> Path:
@@ -178,6 +222,20 @@ def main() -> None:
         help="Skip the steps before this one (resume after a failure)",
     )
     parser.add_argument("--list", action="store_true", help="Print the steps and exit")
+    parser.add_argument(
+        "--clean",
+        action="store_true",
+        help=(
+            "Delete the contents of data_root/output before running, keeping "
+            "the dated *_pre_zone and *_pre_fit snapshots, so the run rebuilds "
+            "every file from the raw data"
+        ),
+    )
+    parser.add_argument(
+        "--yes",
+        action="store_true",
+        help="Skip the confirmation prompt for --clean",
+    )
     args = parser.parse_args()
 
     if args.list:
@@ -191,6 +249,21 @@ def main() -> None:
         print(f"Warning: active conda environment is {env!r}, expected {EXPECTED_ENV!r}")
 
     repo_root = Path(__file__).resolve().parent
+
+    if args.clean:
+        if args.start_at:
+            parser.error("--clean rebuilds everything, so it cannot be combined with --start-at")
+        sys.path.insert(0, str(repo_root))
+        from src.data_paths import get_data_root
+
+        output_dir = get_data_root() / "output"
+        if not args.yes:
+            answer = input(f"Delete the contents of {output_dir}? [y/N] ").strip().lower()
+            if answer not in ("y", "yes"):
+                print("Cancelled.")
+                return
+        clean_output(output_dir)
+
     log_dir = _get_log_dir()
     first = names.index(args.start_at) if args.start_at else 0
 

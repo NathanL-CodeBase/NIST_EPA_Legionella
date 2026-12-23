@@ -36,6 +36,8 @@ Output Files
     <output>/plots/moduair_correction/bin0_timeseries.html
     ...
     <output>/plots/moduair_correction/bin10_timeseries.html
+    <output>/plots/moduair_correction/{date}_fleet_bin{N}_{window}.png: static
+        600 dpi versions of the windows the report uses (REPORT_STATIC_FIGURES)
 
 Author: Nathan Lima
 Institution: National Institute of Standards and Technology (NIST)
@@ -215,6 +217,182 @@ def plot_bin(fleet: dict, sensor_ids: list, bin_index: int, output_dir: Path,
     print(f"  Saved {out_path.name}")
 
 
+
+# ---------------------------------------------------------------------------
+# Static report figures
+# ---------------------------------------------------------------------------
+
+#: Windows reproduced as static 600 dpi figures for the report. The V2 draft
+#: carries Bokeh toolbar saves of zoomed views of the interactive figures
+#: above; the zoom window was never recorded, so each one is pinned here to
+#: an event number (or an explicit window) and a margin, which any machine
+#: can reproduce. Identified from the water temperature in the V2 captions:
+#: W38 reads 41 C, W49 reads 51 C and W24 reads 23 C as measured values.
+REPORT_STATIC_FIGURES = [
+    {
+        "key": "event342_41C",
+        "event": 342,
+        "bin": 2,
+        "before_h": 0.7,
+        "after_h": 4.0,
+        "note": "V2 Fig. 7, 41 C measured water temperature, 2026-07-11 03:00",
+    },
+    {
+        "key": "event351_23C",
+        "event": 351,
+        "bin": 2,
+        "before_h": 0.7,
+        "after_h": 4.5,
+        "note": "V2 Fig. 9, 23 C measured water temperature, 2026-07-15 15:00",
+    },
+    {
+        "key": "event350_51C",
+        "event": 350,
+        "bin": 2,
+        "before_h": 0.7,
+        "after_h": 3.8,
+        "note": "V2 Fig. 10, 51 C measured water temperature, 2026-07-15 03:00",
+    },
+    {
+        "key": "jul13_jul16",
+        "start": "2026-07-13 06:00:00",
+        "end": "2026-07-16 12:00:00",
+        "bin": 6,
+        "note": "V2 Fig. 24, the 49 C events either side of 2026-07-15",
+    },
+]
+
+STATIC_DPI = 600
+
+
+def _event_window(output_dir: Path, event_number: int, before_h: float, after_h: float):
+    """Window around one event's shower start, read from event_log.csv."""
+    log_path = output_dir / "event_log.csv"
+    if not log_path.exists():
+        raise FileNotFoundError(f"Event log not found: {log_path}")
+    events = pd.read_csv(log_path, parse_dates=["shower_on"])
+    match = events[events["event_number"] == event_number]
+    if match.empty:
+        raise ValueError(f"Event {event_number} is not in {log_path.name}")
+    shower_on = pd.Timestamp(match.iloc[0]["shower_on"])
+    return (
+        shower_on - pd.Timedelta(hours=before_h),
+        shower_on + pd.Timedelta(hours=after_h),
+        shower_on,
+    )
+
+
+def plot_bin_static(
+    fleet: dict,
+    sensor_ids: list,
+    bin_index: int,
+    output_path: Path,
+    start: pd.Timestamp,
+    end: pd.Timestamp,
+    shower_on: "pd.Timestamp | None" = None,
+) -> None:
+    """Write one window of the fleet time series as a static figure.
+
+    Same sensors, order, labels and colours as the interactive figure, so the
+    two can be read against each other.
+
+    Parameters
+    ----------
+    fleet : dict
+        {sensor_id: DataFrame(datetime + opc_bin0..11)}.
+    sensor_ids : list
+        Sensors to draw, in legend order.
+    bin_index : int
+        opc bin to draw.
+    output_path : Path
+        PNG path; an existing file is not overwritten.
+    start, end : pd.Timestamp
+        Window edges.
+    shower_on : pd.Timestamp, optional
+        Marked with a dotted vertical line when given.
+    """
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.dates as mdates
+    import matplotlib.pyplot as plt
+
+    from src.plot_style import apply_style
+
+    if output_path.exists():
+        print(f"    Skipped (exists): {output_path.name}")
+        return
+    bin_column = f"opc_bin{bin_index}"
+    bin_name = PARTICLE_BINS[bin_index]["name"]
+    apply_style()
+    fig, ax = plt.subplots(figsize=(12, 6))
+    drawn = 0
+    for sn in order_moduair_sensors(sensor_ids):
+        frame = fleet.get(sn)
+        if frame is None or bin_column not in frame.columns:
+            continue
+        window = frame[(frame["datetime"] >= start) & (frame["datetime"] <= end)]
+        if window.empty or window[bin_column].notna().sum() == 0:
+            continue
+        ax.plot(
+            window["datetime"],
+            window[bin_column],
+            linewidth=1.0,
+            color=moduair_color(sn),
+            label=moduair_label(sn),
+        )
+        drawn += 1
+    if drawn == 0:
+        plt.close(fig)
+        print(f"    [WARN] {output_path.name}: no data in window; skipped")
+        return
+    if shower_on is not None and start <= shower_on <= end:
+        ax.axvline(shower_on, color="gray", linewidth=0.8, linestyle=":")
+    ax.set_xlim(start, end)
+    ax.set_ylim(bottom=0)
+    ax.set_xlabel(f"Time ({start:%Y-%m-%d})")
+    ax.set_ylabel(f"Bin {bin_index} ({bin_name} µm) (# cm$^{{-3}}$)")
+    span_hours = (end - start).total_seconds() / 3600.0
+    if span_hours <= 12:
+        ax.xaxis.set_major_locator(mdates.HourLocator(interval=1))
+        ax.xaxis.set_major_formatter(mdates.DateFormatter("%H:%M"))
+    else:
+        ax.xaxis.set_major_locator(mdates.DayLocator())
+        ax.xaxis.set_major_formatter(mdates.DateFormatter("%b %d"))
+    ax.legend(loc="upper right", fontsize=9, ncol=2, title="Monitor")
+    fig.tight_layout()
+    fig.savefig(output_path, dpi=STATIC_DPI)
+    plt.close(fig)
+    print(f"    Static figure: {output_path.name} ({drawn} monitors)")
+
+
+def write_report_static_figures(
+    fleet: dict, sensor_ids: list, output_dir: Path, date_tag: str
+) -> None:
+    """Write every window in REPORT_STATIC_FIGURES."""
+    plot_dir = output_dir / "plots" / "moduair_correction"
+    plot_dir.mkdir(parents=True, exist_ok=True)
+    print("\nStatic report figures:")
+    for spec in REPORT_STATIC_FIGURES:
+        shower_on = None
+        if "event" in spec:
+            start, end, shower_on = _event_window(
+                output_dir, spec["event"], spec["before_h"], spec["after_h"]
+            )
+        else:
+            start, end = pd.Timestamp(spec["start"]), pd.Timestamp(spec["end"])
+        print(f"  {spec['key']}: {spec['note']}")
+        plot_bin_static(
+            fleet,
+            sensor_ids,
+            spec["bin"],
+            plot_dir / f"{date_tag}_fleet_bin{spec['bin']}_{spec['key']}.png",
+            start,
+            end,
+            shower_on=shower_on,
+        )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="MODULAIR-PM per-bin (0-10) time series for the bedroom fleet."
@@ -222,6 +400,16 @@ def main() -> None:
     parser.add_argument("--start", default=DEFAULT_START, help="Inclusive start datetime.")
     parser.add_argument("--end", default=DEFAULT_END, help="Inclusive end datetime.")
     parser.add_argument("--output-dir", default=None, help="Override output directory.")
+    parser.add_argument(
+        "--date",
+        default=None,
+        help="ISO date prefix for the static report figures (default today)",
+    )
+    parser.add_argument(
+        "--no-static",
+        action="store_true",
+        help="Skip the static report figures (REPORT_STATIC_FIGURES)",
+    )
     args = parser.parse_args()
 
     start = pd.Timestamp(args.start)
@@ -264,6 +452,10 @@ def main() -> None:
     for bin_index in BIN_INDICES:
         plot_bin(fleet, sensor_ids, bin_index, output_dir, start,
                  room_series=room_by_bin.get(bin_index))
+
+    if not args.no_static:
+        date_tag = args.date or pd.Timestamp.today().strftime("%Y-%m-%d")
+        write_report_static_figures(fleet, sensor_ids, output_dir, date_tag)
 
     print("\n" + "=" * 70)
     print("Done")

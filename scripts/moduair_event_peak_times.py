@@ -339,6 +339,74 @@ def plot_delta_peaks(peaks: pd.DataFrame, sensor_ids: list, output_dir: Path) ->
     print(f"  Saved {out_path.name}")
 
 
+
+STATIC_DPI = 600
+
+
+def plot_delta_peaks_static(
+    peaks: pd.DataFrame, sensor_ids: list, output_path: Path
+) -> None:
+    """Static version of the delta-peak figure for the report.
+
+    Same monitors, order, labels and colours as the interactive figure.
+
+    Parameters
+    ----------
+    peaks : pd.DataFrame
+        Output of compute_delta_peaks.
+    sensor_ids : list
+        Sensors to draw.
+    output_path : Path
+        PNG path; an existing file is not overwritten.
+    """
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.dates as mdates
+    import matplotlib.pyplot as plt
+
+    from src.plot_style import apply_style
+
+    if output_path.exists():
+        print(f"  Skipped (exists): {output_path.name}")
+        return
+    apply_style()
+    fig, ax = plt.subplots(figsize=(12, 6))
+    drawn = 0
+    for sn in order_moduair_sensors(sensor_ids):
+        col = f"delta_peak_min_{sn}"
+        if col not in peaks.columns:
+            continue
+        # Keep the NaN rows: matplotlib breaks the line at them, so a
+        # monitor's dead weeks stay a gap instead of a straight line drawn
+        # across them.
+        trace = peaks[["shower_on", col]].sort_values("shower_on")
+        if trace[col].notna().sum() == 0:
+            continue
+        ax.plot(
+            trace["shower_on"],
+            trace[col],
+            linewidth=0.9,
+            marker="o",
+            markersize=3.0,
+            color=moduair_color(sn),
+            label=moduair_label(sn),
+        )
+        drawn += 1
+    if drawn == 0:
+        plt.close(fig)
+        print(f"  [WARN] {output_path.name}: no monitor had data; skipped")
+        return
+    ax.set_xlabel("Shower start")
+    ax.set_ylabel("Time to peak (min after shower on)")
+    ax.xaxis.set_major_formatter(mdates.DateFormatter("%m/%d"))
+    ax.legend(loc="upper left", fontsize=9, ncol=3, title="Monitor")
+    fig.tight_layout()
+    fig.savefig(output_path, dpi=STATIC_DPI)
+    plt.close(fig)
+    print(f"  Static figure: {output_path.name} ({drawn} monitors)")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="MODULAIR-PM delta peak times per shower event.")
     parser.add_argument("--start", default=DEFAULT_START, help="Inclusive start datetime.")
@@ -350,6 +418,11 @@ def main() -> None:
         help="Hours after shower OFF to search for the peak.",
     )
     parser.add_argument("--output-dir", default=None, help="Override output directory.")
+    parser.add_argument(
+        "--date",
+        default=None,
+        help="ISO date prefix for the static report figure (default today)",
+    )
     args = parser.parse_args()
 
     start = pd.Timestamp(args.start)
@@ -405,6 +478,12 @@ def main() -> None:
 
     print("\nPlotting...")
     plot_delta_peaks(peaks, sensor_ids, output_dir)
+    date_tag = args.date or pd.Timestamp.today().strftime("%Y-%m-%d")
+    plot_delta_peaks_static(
+        peaks,
+        sensor_ids,
+        output_dir / "plots" / "moduair_correction" / f"{date_tag}_event_delta_peak_times.png",
+    )
 
     # Brief summary: mean delta peak per sensor
     print("\nMean delta peak time (min) per sensor:")

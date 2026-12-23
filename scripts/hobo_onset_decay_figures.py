@@ -639,6 +639,167 @@ def make_pre_post_figure(stats: dict, kind: str) -> None:
 # =============================================================================
 
 
+
+# ---------------------------------------------------------------------------
+# Static report figures
+# ---------------------------------------------------------------------------
+
+#: Window the V2 draft shows for the illustrative HOBO figures. The draft
+#: carries Bokeh toolbar saves of a zoomed view; the window is pinned here so
+#: the static twin is reproducible (2026-12-23 review).
+STATIC_WINDOW = ("2026-03-29 12:00:00", "2026-04-02 12:00:00")
+STATIC_DPI = 600
+
+
+def make_static_window_figure(
+    frames: dict, kind: str, output_path: Path, start: str, end: str
+) -> None:
+    """Static onset and decay points for one illustrative window.
+
+    Onset points are circles and decay points squares, one colour per sensor,
+    matching the interactive figure.
+
+    Parameters
+    ----------
+    frames : dict
+        Output of build_windowed_frames.
+    kind : str
+        "temp" or "rh".
+    output_path : Path
+        PNG path; an existing file is not overwritten.
+    start, end : str
+        Window edges as timestamps.
+    """
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.dates as mdates
+    import matplotlib.pyplot as plt
+    from matplotlib.lines import Line2D
+
+    from src.plot_style import apply_style
+
+    if output_path.exists():
+        print(f"  Skipped (exists): {output_path.name}")
+        return
+    spec = FIGURES[kind]
+    column = spec["column"]
+    left, right = pd.Timestamp(start), pd.Timestamp(end)
+    apply_style()
+    fig, ax = plt.subplots(figsize=(12, 6))
+    markers = {"onset": "o", "decay": "s"}
+    drawn = 0
+    for sn in SENSOR_ORDER:
+        for window in WINDOWS:
+            frame = frames.get(sn, {}).get(window)
+            if frame is None or frame.empty:
+                continue
+            visible = frame[
+                (frame["datetime"] >= left) & (frame["datetime"] <= right)
+            ]
+            if visible.empty:
+                continue
+            ax.plot(
+                visible["datetime"],
+                visible[column],
+                linestyle="none",
+                marker=markers[window],
+                markersize=3.0,
+                color=SENSOR_COLOR[sn],
+            )
+            drawn += 1
+    if drawn == 0:
+        plt.close(fig)
+        print(f"  [WARN] {output_path.name}: no points in the window; skipped")
+        return
+    ax.set_xlim(left, right)
+    ax.set_xlabel("Date and time")
+    ax.set_ylabel(spec["y_axis_label"])
+    ax.xaxis.set_major_locator(mdates.DayLocator())
+    ax.xaxis.set_major_formatter(mdates.DateFormatter("%Y-%m-%d"))
+    sensor_handles = [
+        Line2D([], [], linestyle="none", marker="o", color=SENSOR_COLOR[sn],
+               markersize=5, label=SENSOR_LABELS[sn])
+        for sn in SENSOR_ORDER
+    ]
+    window_handles = [
+        Line2D([], [], linestyle="none", marker="o", color="0.35", markersize=5,
+               label="Onset, shower on to +60 min"),
+        Line2D([], [], linestyle="none", marker="s", color="0.35", markersize=5,
+               label="Decay, shower off +60 to +120 min"),
+    ]
+    ax.legend(handles=sensor_handles + window_handles, loc="upper left",
+              fontsize=9, ncol=2)
+    fig.tight_layout()
+    fig.savefig(output_path, dpi=STATIC_DPI)
+    plt.close(fig)
+    print(f"  Static figure: {output_path.name}")
+
+
+def make_static_pre_post_figure(stats: dict, kind: str, output_path: Path) -> None:
+    """Static pre-shower and post-shower per-event means, with error bars.
+
+    Parameters
+    ----------
+    stats : dict
+        Output of build_pre_post_stats, keyed by window.
+    kind : str
+        "temp" or "rh".
+    output_path : Path
+        PNG path; an existing file is not overwritten.
+    """
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.dates as mdates
+    import matplotlib.pyplot as plt
+
+    from src.plot_style import apply_style
+
+    if output_path.exists():
+        print(f"  Skipped (exists): {output_path.name}")
+        return
+    spec = PRE_POST_FIGURES[kind]
+    column = spec["column"]
+    apply_style()
+    fig, ax = plt.subplots(figsize=(12, 6))
+    drawn = 0
+    for window, window_spec in PRE_POST_WINDOWS.items():
+        frame = stats.get(window)
+        if frame is None or len(frame) == 0:
+            continue
+        frame = pd.DataFrame(frame)
+        mean_col = f"{column}_mean"
+        std_col = f"{column}_std"
+        if mean_col not in frame.columns:
+            continue
+        ax.errorbar(
+            frame["midpoint"],
+            frame[mean_col],
+            yerr=frame[std_col] if std_col in frame.columns else None,
+            linestyle="none",
+            marker="o",
+            markersize=4,
+            elinewidth=0.8,
+            capsize=2,
+            color=window_spec["color"],
+            label=window_spec["legend"],
+        )
+        drawn += 1
+    if drawn == 0:
+        plt.close(fig)
+        print(f"  [WARN] {output_path.name}: no pre/post points; skipped")
+        return
+    ax.set_xlabel("Shower event")
+    ax.set_ylabel(spec["y_axis_label"])
+    ax.xaxis.set_major_formatter(mdates.DateFormatter("%m/%d"))
+    ax.legend(loc="upper left", fontsize=11)
+    fig.tight_layout()
+    fig.savefig(output_path, dpi=STATIC_DPI)
+    plt.close(fig)
+    print(f"  Static figure: {output_path.name}")
+
+
 def main() -> None:
     print("\n" + "=" * 70)
     print("HOBO UX100 Onset/Decay Time Series Figures")
@@ -677,6 +838,21 @@ def main() -> None:
         print("\nBuilding pre/post figures...")
         make_pre_post_figure(stats, "temp")
         make_pre_post_figure(stats, "rh")
+
+    date_tag = pd.Timestamp.today().strftime("%Y-%m-%d")
+    print("\nStatic report figures:")
+    for kind in ("temp", "rh"):
+        make_static_window_figure(
+            frames,
+            kind,
+            FIGURE_DIR / f"{date_tag}_hobo_{kind}_onset_decay_window.png",
+            *STATIC_WINDOW,
+        )
+    if pre_post_points:
+        for kind in ("temp", "rh"):
+            make_static_pre_post_figure(
+                stats, kind, FIGURE_DIR / f"{date_tag}_hobo_{kind}_pre_post.png"
+            )
 
     print("\n" + "=" * 70)
     print("Done")

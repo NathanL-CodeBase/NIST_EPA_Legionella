@@ -38,24 +38,22 @@ Data sources (joined on event_number):
       boxplot annotations (best-effort; see
       particle_emission_variant_figures.py).
 
-Output Files:
-    output/plots/inhaled_dose_boxplot_{bin0-2,bin3-6,bin7-11}_{quantaq,croom}.png
+Output Files (all Bed 1, the quantaq source, since 2026-12-23):
+    output/plots/inhaled_dose_boxplot_{bin0-2,bin3-6,bin7-11}_quantaq.png
     output/plots/inhaled_dose_by_{bedroom_rh,bedroom_temp}_boxplot_
-        {bin0-2,bin3-6,bin7-11}_{quantaq,croom}.png
-    output/plots/inhaled_dose_by_acr_{outside,entry}_boxplot_
-        {bin0-2,bin3-6,bin7-11}_{quantaq,croom}.png
-    output/plots/inhaled_dose_by_beta_{outside,entry}_boxplot_
-        {bin0-2,bin3-6,bin7-11}_{quantaq,croom}.png
+        {bin0-2,bin3-6,bin7-11}_quantaq.png
     output/plots/inhaled_dose_by_showerhead_boxplot_{bin0-2,bin3-6,bin7-11}_
-        {quantaq,croom}.png
+        quantaq.png
     output/plots/{spray_pattern,head_type,mannequin,bath_door_position,
         bedroom_door_position,fan_status}_inhaled_dose_boxplot_
-        {bin0-2,bin3-6,bin7-11}_{quantaq,croom}.png
+        {bin0-2,bin3-6,bin7-11}_quantaq.png
 
 Author: Nathan Lima
 Institution: National Institute of Standards and Technology (NIST)
 Created: 2026-09-24
 Update log:
+    2026-12-23  Bed 1 dose source only; ACR and beta metric-axis families
+        dropped (2026-12-23 review).
     2026-09-24  Initial version.
 """
 
@@ -71,6 +69,8 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from src.data_paths import get_common_file, get_data_root  # noqa: E402
+from src.shower_heads import config_label, select_experiments  # noqa: E402
+from src.stats_tests import start_recording, write_recording  # noqa: E402
 from src.particle_calculations import PARTICLE_BINS  # noqa: E402
 from src.plot_comparison import (  # noqa: E402
     BATH_DOOR_GROUP_DEFS,
@@ -85,10 +85,12 @@ from src.plot_comparison import (  # noqa: E402
     FAN_TEMP_FILTER,
     FAN_TITLE,
     FAN_XLABEL,
+    HEAD_TYPE_COMPARE_KEYS,
     HEAD_TYPE_GROUP_DEFS,
     HEAD_TYPE_TEMP_FILTER,
     HEAD_TYPE_TITLE,
     HEAD_TYPE_XLABEL,
+    MANNEQUIN_COMPARE_KEYS,
     MANNEQUIN_GROUP_DEFS,
     MANNEQUIN_TEMP_FILTER,
     MANNEQUIN_TITLE,
@@ -115,16 +117,33 @@ DOSE_SHEET = "inhaled_dose_by_bin"
 DECAY_XLSX_NAME = "particle_analysis_summary.xlsx"
 DECAY_SHEET = "all_results"
 
-# Same water-temperature-sweep flow-rate filter as
-# particle_emission_variant_figures.py, applied to these boxplot/comparison
-# figures only (not to inhaled_dose_summary.xlsx itself).
-FLOW_RATE_MIN: float = 4.1  # LPM (inclusive)
-FLOW_RATE_MAX: float = 5.6  # LPM (inclusive)
+# The water-temperature-sweep flow-rate filter, applied to these boxplot and
+# comparison figures only (not to inhaled_dose_summary.xlsx itself). Imported
+# from particle_emission_variant_figures so the two scripts cannot drift: the
+# window moved to 4.1-5.9 LPM on 2026-12-23 to take in the 5.8 LPM rainfall
+# setting.
+from scripts.particle_emission_variant_figures import (  # noqa: E402
+    FLOW_RATE_MAX,
+    FLOW_RATE_MIN,
+)
 
 DOSE_VALUE_LABEL = "Cumulative Inhaled Dose (#)"
 DOSE_METRIC_TITLE = "Cumulative Inhaled Dose"
 DOSE_COL_TEMPLATE = "bin{n}_{source}_inhaled_dose"
-DOSE_SOURCES = ("quantaq", "croom")
+# Bed 1 only since 2026-12-23. The zone series (croom column, now C_zone)
+# answers a different question, exists for the fleet period alone, and
+# doubled every file here; the zone-versus-Bed 1 comparison lives in the
+# report's Fig. 12 instead (Dustin Poppendieck, 2026-12-23).
+DOSE_SOURCES = ("quantaq",)
+
+# Figures that vary one thing hold the shower head and spray setting fixed,
+# so the trend is not confounded by the head (Dustin Poppendieck, 2026-12-23).
+# Water-temperature axis: Shower Head 1 is the only configuration measured
+# across the full range (11 C to 53 C, 63 experiments with a Bed 1 dose).
+TEMP_AXIS_SELECTION = {"head": "Standard", "spray": "none"}
+# Bedroom RH and temperature axes: restricted to 37 C to 41 C, where Shower
+# Head 3 narrow is the largest single configuration (53 experiments).
+CONDITION_AXIS_SELECTION = {"head": "Pepco", "spray": "Narrow", "temp_range": (37, 41)}
 ACH_SOURCES = ("outside", "entry")
 
 _UNIT_SUFFIX_RE = re.compile(r" \([^)]*\)$")
@@ -268,6 +287,9 @@ def build_dose_plot_df(output_dir: Path) -> "tuple[pd.DataFrame, Optional[pd.Dat
         dose_df = dose_df[
             dose_df["flow_rate"].between(FLOW_RATE_MIN, FLOW_RATE_MAX)
             | dose_df["flow_rate"].isna()
+            # Shower Head 4 ran at 5.8 LPM before the window was widened;
+            # the clause is kept so a future setting above the window is not
+            # dropped silently.
             | dose_df["config_key"].astype(str).str.contains("_Used")
         ].copy()
         print(
@@ -289,15 +311,20 @@ def generate_dose_boxplots(
     plot_dir.mkdir(parents=True, exist_ok=True)
 
     # ── Fixed water-temperature axis (3 bin groups x 2 dose sources) ────────
+    temp_df = select_experiments(plot_df, **TEMP_AXIS_SELECTION)
+    print(
+        f"  Water-temperature axis: {config_label(TEMP_AXIS_SELECTION['head'], separator=' ')}"
+        f", {len(temp_df)} experiment(s)"
+    )
     try:
         plot_inhaled_dose_boxplot(
-            plot_df,
+            temp_df,
             PARTICLE_BINS,
             plot_dir / "inhaled_dose_boxplot.png",
             rh_data=rh_data,
             x_range=(5, 55, 5),
         )
-        print("  Generated: inhaled_dose_boxplot_{bin0-2,bin3-6,bin7-11}_{quantaq,croom}.png")
+        print("  Generated: inhaled_dose_boxplot_{bin0-2,bin3-6,bin7-11}_quantaq.png")
     except Exception as e:
         print(f"  Error generating inhaled_dose_boxplot: {e}")
 
@@ -311,11 +338,17 @@ def generate_dose_boxplots(
             (14.9, 18.2, 0.1),
         ),
     ]
+    condition_df = select_experiments(plot_df, **CONDITION_AXIS_SELECTION)
+    print(
+        "  Bedroom RH and temperature axes: "
+        f"{config_label(CONDITION_AXIS_SELECTION['head'], CONDITION_AXIS_SELECTION['spray'], separator=' ')}"
+        f", 37 C to 41 C, {len(condition_df)} experiment(s)"
+    )
     for metric_col, metric_label, filename, x_range in _metric_axes_shared:
         for dose_source in DOSE_SOURCES:
             try:
                 plot_emission_etotal_by_metric_boxplot(
-                    plot_df,
+                    condition_df,
                     PARTICLE_BINS,
                     plot_dir / filename,
                     metric_col=metric_col,
@@ -332,52 +365,9 @@ def generate_dose_boxplots(
             except Exception as e:
                 print(f"  Error generating {filename} ({dose_source} dose source): {e}")
 
-    # ── Metric axis: ACR, avg beta -- crossed with both dose sources, since ─
-    # dose has no air-change-rate source of its own (see module docstring).
-    _metric_axes_per_ach_source = [
-        (
-            "lambda_{source}",
-            "Air Change Rate λ (h⁻¹)",
-            "inhaled_dose_by_acr_{source}_boxplot.png",
-            (0.75, 1.65, 0.05),
-        ),
-        (
-            "avg_beta_{source}",
-            "Avg. Other Process Rate β (h⁻¹)",
-            "inhaled_dose_by_beta_{source}_boxplot.png",
-            (-0.35, 0.35, 0.05),
-        ),
-    ]
-    for (
-        metric_col_template,
-        metric_label,
-        filename_template,
-        x_range,
-    ) in _metric_axes_per_ach_source:
-        for ach_source in ACH_SOURCES:
-            metric_col = metric_col_template.format(source=ach_source)
-            filename = filename_template.format(source=ach_source)
-            for dose_source in DOSE_SOURCES:
-                try:
-                    plot_emission_etotal_by_metric_boxplot(
-                        plot_df,
-                        PARTICLE_BINS,
-                        plot_dir / filename,
-                        metric_col=metric_col,
-                        metric_label=f"{metric_label} ({ach_source} source)",
-                        source=dose_source,
-                        rh_data=rh_data,
-                        x_range=x_range,
-                        value_col_template=DOSE_COL_TEMPLATE,
-                        value_label=DOSE_VALUE_LABEL,
-                        metric_title=DOSE_METRIC_TITLE,
-                        include_used=True,
-                    )
-                    print(
-                        f"  Generated: {filename} ({ach_source} ACH source, {dose_source} dose source)"
-                    )
-                except Exception as e:
-                    print(f"  Error generating {filename} ({ach_source}/{dose_source}): {e}")
+    # The ACR and avg-beta metric-axis families were dropped on 2026-12-23:
+    # air change rate and beta are model inputs rather than experimental
+    # conditions, so binning dose by them compared the model with itself.
 
     # ── Shower head type comparison ──────────────────────────────────────────
     for dose_source in DOSE_SOURCES:
@@ -437,6 +427,12 @@ def generate_dose_boxplots(
         ),
         ("fan_status", FAN_GROUP_DEFS, FAN_TITLE, FAN_XLABEL, FAN_TEMP_FILTER),
     ]
+    # Families whose groups are not a simple left-to-right sequence name the
+    # pairs that are worth testing (e.g. every head against Shower Head 1).
+    _dose_compare_keys = {
+        "head_type": HEAD_TYPE_COMPARE_KEYS,
+        "mannequin": MANNEQUIN_COMPARE_KEYS,
+    }
     for stem_prefix, group_defs, title_base, x_label, temp_filter in _dose_comparison_families:
         try:
             plot_condition_dose_comparison_boxplot(
@@ -449,9 +445,10 @@ def generate_dose_boxplots(
                 x_label,
                 rh_data=rh_data,
                 temp_filter=temp_filter,
+                compare_keys=_dose_compare_keys.get(stem_prefix),
             )
             print(
-                f"  Generated: {stem_prefix}_inhaled_dose_boxplot_{{bin0-2,bin3-6,bin7-11}}_{{quantaq,croom}}.png"
+                f"  Generated: {stem_prefix}_inhaled_dose_boxplot_{{bin0-2,bin3-6,bin7-11}}_quantaq.png"
             )
         except Exception as e:
             print(f"  Error generating {stem_prefix} inhaled-dose comparison figures: {e}")
@@ -491,7 +488,9 @@ def main() -> None:
 
     plot_dir = output_dir / "plots"
     print("\nGenerating inhaled-dose boxplot suite...")
+    start_recording(output_dir / "stats")
     generate_dose_boxplots(plot_df, rh_data, plot_dir)
+    write_recording("stats_tests_inhaled_dose")
 
     print("\n" + "=" * 70)
     print("Done")

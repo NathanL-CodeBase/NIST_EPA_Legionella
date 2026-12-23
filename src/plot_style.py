@@ -83,8 +83,11 @@ from matplotlib.figure import Figure
 FIGURE_DPI = 300
 FIGURE_FORMAT = "png"
 
-# Font settings (clean scientific style)
-FONT_FAMILY = "serif"
+# Font settings (clean scientific style). Sans serif across every figure, at
+# Dustin Poppendieck's request (2026-12-23 review, comment 176): the report
+# mixes figure sources, so one family is needed for consistency.
+FONT_FAMILY = "sans-serif"
+FONT_NAMES = ["DejaVu Sans", "Arial", "Helvetica", "Liberation Sans"]
 FONT_SIZE_TITLE = 18
 FONT_SIZE_LABEL = 18
 FONT_SIZE_TICK = 16
@@ -93,6 +96,11 @@ FONT_SIZE_ANNOTATION = 11
 
 # Title formatting - CONSISTENT ACROSS ALL PLOTS
 TITLE_FONTWEIGHT = "normal"  # Changed from 'bold' for consistency
+
+# Headers on the comparison boxplots written to output/plots. Off since
+# 2026-12-23: the report carries the caption, so a header duplicates it.
+# Per-event diagnostic figures keep their titles, which identify the event.
+SHOW_BOXPLOT_TITLES = False
 
 # Color palette (colorblind-friendly)
 COLORS = {
@@ -285,6 +293,8 @@ def apply_style() -> None:
         {
             # Font settings
             "font.family": FONT_FAMILY,
+            "font.sans-serif": FONT_NAMES,
+            "mathtext.fontset": "dejavusans",
             "font.size": FONT_SIZE_TICK,
             "axes.titlesize": FONT_SIZE_TITLE,
             "axes.labelsize": FONT_SIZE_LABEL,
@@ -476,6 +486,23 @@ def format_test_name_for_filename(test_name: str) -> str:
     name = re.sub(r'[<>:"/\\|?*]', "", name)
     # Convert to lowercase
     return name.lower()
+
+
+def set_boxplot_title(ax, title: str, **kwargs) -> None:
+    """Set a comparison-boxplot header, unless headers are switched off.
+
+    Parameters
+    ----------
+    ax : matplotlib.axes.Axes
+        Axes to title.
+    title : str
+        Header text, kept in the calling code so the figure's subject stays
+        documented even while SHOW_BOXPLOT_TITLES is False.
+    **kwargs
+        Passed through to ``ax.set_title``.
+    """
+    if SHOW_BOXPLOT_TITLES:
+        ax.set_title(title, **kwargs)
 
 
 def format_test_name_for_title(test_name: str) -> str:

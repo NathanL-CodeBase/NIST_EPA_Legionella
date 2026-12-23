@@ -66,7 +66,7 @@ Seven independent experimental variables were varied across the test period (Tab
 | Bathroom exhaust fan | 2 | Off; On for 12 min from shower onset |
 | Measured flow rate | continuous | 1.4 L min⁻¹ to 5.8 L min⁻¹ (Section 2.2.3) |
 
-[CHECK: the draft report's Table 1 identifies the four heads as Shower Head 1 through Shower Head 4 with wand, setting count, and approximate age. This repository identifies them as Standard, Pepco, FilterWand, and Used. No mapping between the two schemes exists in either place. A mapping table is needed before the report and the event registry can be read together.]
+The mapping between the two schemes is in `src/shower_heads.py`, applied to every figure label since 2026-12-23: Shower Head 1 = Standard (no wand, one setting, about 20 years, rarely used), Shower Head 2 = FilterWand (wand, one setting), Shower Head 3 = Pepco (no wand, new), Shower Head 4 = Used (wand, four settings, about 14 years, daily use). It follows Table 1's wand column and approximate age. [CHECK: Table 1 gives Shower Head 3 two spray settings; the registry records three Pepco patterns (Wide, Narrow, Mid). Dustin Poppendieck was asked to confirm Shower Head 3 and its setting count in the 2026-12-23 review.]
 
 ### 2.2.1 Water Temperature
 
@@ -93,7 +93,7 @@ The mean flow rate for non-restricted experiments was 4.9 L min⁻¹ with a mean
 
 A restricted-flow series ran from 2026-05-07 to 2026-05-22 at four settings recorded in `FLOW_RATE_TRANSITIONS`: 1.4 L min⁻¹ (from 2026-05-07 08:00), 2.1 L min⁻¹ (from 2026-05-11 08:35), 2.9 L min⁻¹ (from 2026-05-17 09:00), and 4.2 L min⁻¹ (from 2026-05-20 09:45). [CHECK: three different value sets are in circulation for this series. `src/event_manager.py` records 1.4, 2.1, 2.9, 4.2 L min⁻¹. The draft report states 1.4, 2.0, 2.9, 4.2 L min⁻¹. The docstring of `scripts/export_config_timeseries_fleet.py` groups "1.4 LPM and 2.2 LPM" as separate config groups. Confirm the measured values and reconcile the fleet export grouping.]
 
-The standard analysis range is 4.1 L min⁻¹ to 5.6 L min⁻¹. A configuration key carries a `_FlowRateX.XLPM` suffix only when the measured rate falls outside that range, so that atypical flow events remain distinguishable within an otherwise identical configuration.
+The standard analysis range is 4.1 L min⁻¹ to 5.6 L min⁻¹. A configuration key carries a `_FlowRateX.XLPM` suffix whenever a measured rate is known (`src/event_manager.py`); the config-export scripts then strip the suffix inside that range (`FLOW_RATE_LUMP_MIN`/`MAX`), so atypical flow events remain distinguishable within an otherwise identical configuration. This range is separate from the 4.1 L min⁻¹ to 5.9 L min⁻¹ window the comparison figures filter on (Section 3.4 of data_analysis.md).
 
 ### 2.2.4 Mannequin
 

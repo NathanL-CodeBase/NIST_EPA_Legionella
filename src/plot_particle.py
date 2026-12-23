@@ -705,6 +705,11 @@ def plot_penetration_summary(
         results_df: DataFrame with analysis results.
         particle_bins: Dictionary of particle bin information.
         output_path: Path to save the figure.
+    
+
+    Not called by any script since 2026-12-23: the boxplot families carry the
+    same values with their spread, so the summary bars were dropped from the
+    report. Kept here in case the bar form is wanted again.
     """
     _plot_summary_bar_chart(
         results_df, particle_bins, output_path, _BAR_CHART_CONFIG["penetration"]
@@ -720,6 +725,11 @@ def plot_deposition_summary(
         results_df: DataFrame with analysis results.
         particle_bins: Dictionary of particle bin information.
         output_path: Path to save the figure.
+    
+
+    Not called by any script since 2026-12-23: the boxplot families carry the
+    same values with their spread, so the summary bars were dropped from the
+    report. Kept here in case the bar form is wanted again.
     """
     _plot_summary_bar_chart(results_df, particle_bins, output_path, _BAR_CHART_CONFIG["deposition"])
 
@@ -731,6 +741,11 @@ def plot_emission_summary(results_df: pd.DataFrame, particle_bins: Dict, output_
         results_df: DataFrame with analysis results.
         particle_bins: Dictionary of particle bin information.
         output_path: Path to save the figure.
+    
+
+    Not called by any script since 2026-12-23: the boxplot families carry the
+    same values with their spread, so the summary bars were dropped from the
+    report. Kept here in case the bar form is wanted again.
     """
     _plot_summary_bar_chart(results_df, particle_bins, output_path, _BAR_CHART_CONFIG["emission"])
 
