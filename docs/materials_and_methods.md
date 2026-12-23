@@ -363,21 +363,21 @@ All five monitors in the report's table are at 1.4 m above the floor, with four 
 
 Two Vaisala probe series provided continuous temperature and RH through the NI cDAQ-9178 chassis (Section 2.5.7).
 
-**Vaisala HMP155** probes (Vaisala Oyj, Helsinki, Finland) were deployed in Bedroom #1 (Bed1) and the living room (Liv), each providing one RH channel and one temperature channel. They output 0 V to 10 V DC, require 24 V DC excitation, and were factory calibrated on 2023-05-11. The floor plan instrument legend places them at approximately 1.2 m above the floor.
+**Vaisala HMP155** probes (Vaisala Oyj, Helsinki, Finland) were deployed in Bedroom #1 (Bed1) and the living room (Liv), each providing one RH channel and one temperature channel. They output 0 V to 10 V DC, require 24 V DC excitation, and were factory calibrated on 2023-05-11 (serial numbers V1940954 in Bed1 and V1940953 in Liv). The floor plan instrument legend places them at approximately 1.2 m above the floor.
 
-**Vaisala HMP45A** probes were deployed at several locations including Bathroom #1 (MBa). They output 0 V to 1 V DC and require 7 V to 35 V DC excitation. [PLACEHOLDER: HMP45A calibration dates.]
+**Vaisala HMP45A** probes were deployed at several locations including Bathroom #1 (MBa). They output 0 V to 1 V DC and require 7 V to 35 V DC excitation. The MBa probe (serial number X0630021) was calibrated on 2023-06-16.
 
-[PLACEHOLDER: confirm the DAQ scan rate for both probe series and any software averaging applied before writing to file.]
+Both probe series were logged at 1 Hz. On five days checked between 2026-01-14 and 2026-06-15, the daily files held 86,348 to 86,398 of 86,400 possible records, and the longest gap was 10 s. Each record holds a single unaveraged reading: on all five days, every logged value fell on the 5.14 mV step of the 12-bit NI 9201 module. That step equals 0.05 % RH and 0.05 °C for the HMP155 channels, and 0.51 % RH and 0.51 °C for the HMP45A channels.
 
 Analog voltages were converted to engineering units with the manufacturer transfer functions and the per-sensor coefficients in the DAQ channel map (`docs/MH cDAQ channels MAP and wiring notes 123125.xlsx`).
 
 ### 2.5.5 Outdoor Meteorology (Met One AIO2)
 
-Outdoor wind speed, wind direction, air temperature, relative humidity, and barometric pressure were measured by a Met One AIO2 all-in-one weather sensor (Met One Instruments, Inc., Grants Pass, OR) on a 10 m meteorological tower [PLACEHOLDER: tower position relative to the home, cardinal direction and distance]. Manufacturer specifications recorded in `data_config.json` give a wind speed range of 0 m s⁻¹ to 75 m s⁻¹ (calibrated 0 m s⁻¹ to 60 m s⁻¹), accuracy of ±0.5 m s⁻¹ or 5 % of reading, whichever is greater, and resolution of 0.1 m s⁻¹. The AIO2 communicates over RS-232 to a dedicated logger independent of the NI cDAQ system. [PLACEHOLDER: confirm the AIO2 logging interval.]
+Outdoor wind speed, wind direction, air temperature, relative humidity, and barometric pressure were measured by a Met One AIO2 all-in-one weather sensor (Met One Instruments, Inc., Grants Pass, OR) on a 10 m meteorological tower located 5 m south of the south (dining room) wall of the home. Manufacturer specifications recorded in `data_config.json` give a wind speed range of 0 m s⁻¹ to 75 m s⁻¹ (calibrated 0 m s⁻¹ to 60 m s⁻¹), accuracy of ±0.5 m s⁻¹ or 5 % of reading, whichever is greater, and resolution of 0.1 m s⁻¹. The AIO2 communicated over RS-485 with the DAQ computer, where a LabVIEW program (National Instruments, Austin, TX) separate from the NI cDAQ acquisition program logged the weather data at 1 Hz.
 
 ### 2.5.6 Differential Pressure (Setra 264)
 
-A Setra Model 264 differential pressure transducer array (Setra Systems, Inc., Boxborough, MA) was installed to measure pressure differences across the envelope and between zones. Eleven channels (0 V to 5 V DC output) were wired to the NI cDAQ-9178 through NI 9201 modules in slots 1 and 2. The array was later disconnected. Differential pressure is not reported in this study. [PLACEHOLDER: confirm the disconnection date and whether any usable DP data were collected beforehand.]
+A Setra Model 264 differential pressure transducer array (Setra Systems, Inc., Boxborough, MA) was installed to measure pressure differences across the envelope and between zones. Eleven channels (0 V to 5 V DC output) were wired to the NI cDAQ-9178 through NI 9201 modules in slots 1 and 2. The array was disconnected by 2025-12-31, before the campaign began on 2026-01-14, and differential pressure is not reported in this study.
 
 ### 2.5.7 Data Acquisition System
 
@@ -395,7 +395,7 @@ Positions for the MODULAIR-PM fleet are in Table 2-4, for the HOBO loggers in Ta
 |---|---|---|---|
 | Vaisala HMP155 Bed1 | Bedroom #1 | 1.2 | RH and temperature, continuous DAQ |
 | Vaisala HMP155 Liv | Living room | 1.2 | RH and temperature, continuous DAQ |
-| Vaisala HMP45A MBa | Bathroom #1 | [PLACEHOLDER] | RH and temperature, continuous DAQ |
+| Vaisala HMP45A MBa | Bathroom #1 | 1.3 | RH and temperature, continuous DAQ |
 | Met One AIO2 | Outdoors, 10 m tower | 10.0 | Wind, temperature, RH, pressure |
 | Setra 264 | Multiple zones | Various | Disconnected; not reported |
 
@@ -405,7 +405,7 @@ Positions for the MODULAIR-PM fleet are in Table 2-4, for the HOBO loggers in Ta
 
 HOBO UX100 loggers were factory calibrated by Onset before deployment. The offsets in Table 2-5 are all within 0.24 °F for temperature and 0.57 % for RH. They are applied additively to raw data during processing, before the °F to °C conversion.
 
-Vaisala HMP155 probes were factory calibrated on 2023-05-11, with records on file. HMP45A calibration dates are outstanding. Transfer functions for both series are applied from the manufacturer documentation using the per-sensor coefficients in the DAQ channel map.
+Vaisala HMP155 probes were factory calibrated on 2023-05-11, with records on file. The HMP45A probe in MBa was calibrated on 2023-06-16. Neither series was recalibrated before the campaign, so the HMP155 calibrations were 32 to 38 months old and the HMP45A calibration was 31 to 37 months old between 2026-01-14 and 2026-07-16. Transfer functions for both series are applied from the manufacturer documentation using the per-sensor coefficients in the DAQ channel map.
 
 Aranet4 PRO sensors carry a manufacturer CO₂ accuracy of ±(30 ppm + 3 % of reading). At the 1500 ppm to 2000 ppm peak bedroom concentrations produced by the injection protocol, that is approximately ±75 ppm to ±90 ppm. No field zero or span check was performed. The quiet period before each injection serves as an in-situ comparison: averaged over shower_on − 60 min to − 45 min, the Bathroom monitor read 82 ppm above the Bedroom monitor (median over 160 events, SD 35 ppm), and 110 ppm above it from 2026-06-03 on (median over 39 events, SD 19 ppm). The CO₂ zone corrects this offset per event (Section 3.3.4). [PLACEHOLDER: confirm whether any co-location check of the four Aranet4 sensors was performed, and whether the CO₂ injection mass flow was ever verified.]
 

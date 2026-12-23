@@ -24,7 +24,7 @@
       "manufacturer": "Met One Instruments",
       "model": "AIO 2",
       "output": "RS-232, RS-485, SDI-12",
-      "connection": "Serial (RS-232) - separate from cDAQ",
+      "connection": "Serial (RS-485) - separate from cDAQ",
       "datetime_columns": ["Date", "Time"],
       "variables": [
         "Wind_Speed_m/s",
@@ -198,6 +198,9 @@
           "T_Ba1_M5_C2", "T_UR_M5_C3", "T_Gar_M5_C4",
           "T_Attic_M5_C5", "T_Out_M5_C6"
         ]
+      },
+      "serial_numbers": {
+        "X0630021": {"location": "MBa", "calibration_date": "2023-06-16"}
       },
       "status": "ACTIVE"
     },
