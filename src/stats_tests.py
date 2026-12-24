@@ -182,8 +182,9 @@ def annotate_pairs(
         One entry per bracket: x_1, x_2 (categorical positions), p (float),
         and optional color and label. Entries with a non-finite p are skipped.
     y_start : float, optional
-        Height of the first bracket in data units; defaults to just above the
-        current data.
+        Height of the first bracket in data units. When omitted each pair is
+        stacked above its own boxes, using the pair's "base" value when it
+        carries one.
     step_fraction : float
         Vertical spacing between stacked brackets, as a fraction of the axes
         height.
@@ -195,18 +196,29 @@ def annotate_pairs(
         return
     bottom, top = ax.get_ylim()
     span = top - bottom
-    if y_start is None:
-        # Start above the drawn data, so brackets never sit over a box or an
-        # n= annotation; the axes are extended at the end to make room.
-        data_top = float(ax.dataLim.ymax) if np.isfinite(ax.dataLim.ymax) else top
-        y_start = max(data_top, bottom) + 0.10 * span
-    level = y_start
+    data_top = float(ax.dataLim.ymax) if np.isfinite(ax.dataLim.ymax) else top
     step = step_fraction * span
-    for index, pair in enumerate(drawn):
-        y = level + index * step
+    tick = 0.012 * span
+
+    # Stack within each compared pair, above that pair's own boxes, so a
+    # figure with several pairs does not push every bracket to the top and
+    # squash the data into the lower half (2026-12-23).
+    stacks: Dict[tuple, int] = {}
+    highest = bottom
+    for pair in drawn:
         x_1, x_2 = pair["x_1"], pair["x_2"]
+        key = (min(x_1, x_2), max(x_1, x_2))
+        index = stacks.get(key, 0)
+        stacks[key] = index + 1
+        if y_start is not None:
+            base = y_start
+        else:
+            base = pair.get("base")
+            if base is None or not np.isfinite(base):
+                base = data_top
+            base += 0.06 * span
+        y = base + index * step
         color = pair.get("color", "black")
-        tick = 0.012 * span
         ax.plot(
             [x_1, x_1, x_2, x_2],
             [y, y + tick, y + tick, y],
@@ -229,7 +241,8 @@ def annotate_pairs(
             color=color,
             clip_on=False,
         )
-    ax.set_ylim(bottom, max(top, level + len(drawn) * step + 0.06 * span))
+        highest = max(highest, y + 2.6 * tick)
+    ax.set_ylim(bottom, max(top, highest + 0.04 * span))
 
 
 _RECORDER: Optional["TestRecorder"] = None

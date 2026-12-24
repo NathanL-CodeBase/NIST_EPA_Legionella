@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 import matplotlib.pyplot as plt
+from matplotlib.ticker import FormatStrFormatter, MaxNLocator
 import numpy as np
 import pandas as pd
 from matplotlib.axes import Axes
@@ -157,6 +158,36 @@ def _get_rh_at_shower_on(
     return float(np.mean(rh_vals)) if rh_vals else np.nan
 
 
+def _count_lines(bin_counts: dict, n: int) -> list:
+    """Return the n= annotation lines for one group.
+
+    Every bin usually has the same number of events, so one ``n=`` line says
+    as much as one line per bin and leaves room for the data (2026-12-23).
+
+    Parameters
+    ----------
+    bin_counts : dict
+        Event count keyed by value column, or empty when counts were not
+        collected per bin.
+    n : int
+        Event count for the group as a whole.
+
+    Returns
+    -------
+    list of str
+        One line when the counts agree, otherwise one line per bin.
+    """
+    if not bin_counts:
+        return [f"n={n}"]
+    counts = set(bin_counts.values())
+    if len(counts) == 1:
+        return [f"n={counts.pop()}"]
+    return [
+        f"{col.split('_')[0].capitalize()} n={bin_counts[col]}"
+        for col in sorted(bin_counts, key=lambda c: int(c.split("_")[0][3:]))
+    ]
+
+
 def _annotate_temp_groups(
     ax: Axes,
     temp_stats: dict,
@@ -185,6 +216,12 @@ def _annotate_temp_groups(
     y_min, y_max = ax.get_ylim()
     y_range = y_max - y_min
     offset = 0.02 * y_range
+    # Groups whose metric values sit close together would print their labels
+    # on top of each other, so each one is lifted clear of its neighbour.
+    x_min, x_max = ax.get_xlim()
+    crowd_width = 0.055 * (x_max - x_min)
+    line_height = 0.032 * y_range
+    placed: list = []
 
     for temp, stats in sorted(temp_stats.items()):
         n = stats["n"]
@@ -201,26 +238,31 @@ def _annotate_temp_groups(
             if digits:
                 text_lines.append(f"W{digits}")
         bin_counts = stats.get("bin_counts", {})
-        if bin_counts:
-            for col in sorted(bin_counts, key=lambda c: int(c.split("_")[0][3:])):
-                bin_label = col.split("_")[0].capitalize()
-                text_lines.append(f"{bin_label} n={bin_counts[col]}")
-        else:
-            text_lines.append(f"n={n}")
+        text_lines.extend(_count_lines(bin_counts, n))
         if rh_data is not None and "shower_on" in stats:
             avg_rh = _get_rh_at_shower_on(stats["shower_on"], rh_data)
             if not np.isnan(avg_rh):
                 text_lines.append(f"RH={sf.fmt_fig(avg_rh, fallback='.0f')}%")
 
+        y_text = max_val + offset
+        for prev_x, prev_top in placed:
+            if abs(temp - prev_x) < crowd_width and y_text < prev_top:
+                y_text = prev_top
+        placed.append((temp, y_text + len(text_lines) * line_height))
         ax.text(
             temp,
-            max_val + offset,
+            y_text,
             "\n".join(text_lines),
             ha="center",
             va="bottom",
             fontsize=font_size,
             color="black",
         )
+
+    if placed:
+        top_needed = max(top for _, top in placed)
+        if top_needed > ax.get_ylim()[1]:
+            ax.set_ylim(ax.get_ylim()[0], top_needed + 0.02 * y_range)
 
 
 def _build_temp_stats(
@@ -1012,7 +1054,19 @@ def plot_emission_etotal_by_metric_boxplot(
 
         _annotate_temp_groups(ax, annot_stats, rh_data, font_size=FONT_SIZE_ANNOTATION)
 
-        # Apply fixed x-axis range when provided; otherwise auto-scale
+        # Apply the fixed x-axis range when provided, unless the data has
+        # moved outside it: a hard-coded range that no longer covers the
+        # selected experiments leaves the boxes off the figure (2026-12-23).
+        if x_range is not None and annot_stats:
+            positions = [pos for pos in annot_stats]
+            inside = [p for p in positions if x_range[0] <= p <= x_range[1]]
+            if len(inside) < len(positions):
+                print(
+                    f"    [WARN] {output_path.stem}: {len(positions) - len(inside)} of "
+                    f"{len(positions)} groups fall outside the fixed x range "
+                    f"{x_range[0]} to {x_range[1]}; auto-scaling instead"
+                )
+                x_range = None
         if x_range is not None:
             xmin, xmax, xstep = x_range
             ticks = np.arange(xmin, xmax + xstep * 0.5, xstep)
@@ -1025,6 +1079,16 @@ def plot_emission_etotal_by_metric_boxplot(
                 rotation=45,
                 ha="right",
             )
+        elif annot_stats:
+            # Boxplot positions are metric values, so matplotlib would label
+            # every one of them at full float precision. Use round ticks.
+            data_min = min(annot_stats)
+            data_max = max(annot_stats)
+            pad = max((data_max - data_min) * 0.05, 0.5)
+            ax.set_xlim(data_min - pad, data_max + pad)
+            ax.xaxis.set_major_locator(MaxNLocator(nbins=12, prune=None))
+            ax.xaxis.set_major_formatter(FormatStrFormatter("%g"))
+            ax.tick_params(axis="x", labelsize=FONT_SIZE_TICK)
 
         ax.set_xlabel(metric_label, fontsize=FONT_SIZE_LABEL)
         ax.set_ylabel(value_label, fontsize=FONT_SIZE_LABEL)
@@ -1270,8 +1334,39 @@ def plot_emission_etotal_by_showerhead_boxplot(
             )
             continue
 
-        n_sh_positions = len(SHOWERHEAD_CONFIGS)
-        sh_fig_width = max(BOXPLOT_CONFIG["figsize"][0], 1.4 * n_sh_positions)
+        # Re-index the populated configurations so the figure has no empty
+        # slots, keeping a single gap where a cluster boundary is crossed.
+        populated_keys = [
+            key for key in SHOWERHEAD_CONFIGS
+            if any(
+                col in sh_df.columns
+                and sh_df.loc[sh_df["_sh_group"] == key, col].notna().any()
+                for col in value_cols
+            )
+        ]
+        compact, cursor, previous = {}, 0, None
+        for key in SHOWERHEAD_CONFIGS:
+            if key not in populated_keys:
+                continue
+            original = SHOWERHEAD_CONFIGS[key][0]
+            if previous is not None and original - previous > 1:
+                cursor += 1  # a cluster boundary in the original layout
+            compact[key] = (cursor, SHOWERHEAD_CONFIGS[key][1])
+            previous = original
+            cursor += 1
+        if len(compact) < len(SHOWERHEAD_CONFIGS):
+            print(
+                f"    Configurations with no data, left off the axis: "
+                f"{len(SHOWERHEAD_CONFIGS) - len(compact)}"
+            )
+        SHOWERHEAD_POSITIONS = compact
+
+        n_sh_positions = max(pos for pos, _ in SHOWERHEAD_POSITIONS.values()) + 1
+        # 1.45 in per position fits the two-line tick labels; the cap keeps
+        # the aspect ratio printable when many configurations are populated.
+        sh_fig_width = min(
+            20.0, max(BOXPLOT_CONFIG["figsize"][0], 1.45 * n_sh_positions)
+        )
         fig, ax = create_figure(figsize=(sh_fig_width, BOXPLOT_CONFIG["figsize"][1]))
         if isinstance(ax, list):
             ax = ax[0]
@@ -1287,7 +1382,7 @@ def plot_emission_etotal_by_showerhead_boxplot(
             positions = []
             data = []
 
-            for config_key, (x_pos, _) in SHOWERHEAD_CONFIGS.items():
+            for config_key, (x_pos, _) in SHOWERHEAD_POSITIONS.items():
                 values = sh_df[sh_df["_sh_group"] == config_key][col].dropna().values
                 if len(values) > 0:
                     positions.append(x_pos)
@@ -1334,13 +1429,7 @@ def plot_emission_etotal_by_showerhead_boxplot(
                 if np.isnan(max_val):
                     continue
                 text_lines = [stats.get("w_label", "")]
-                bin_counts = stats.get("bin_counts", {})
-                if bin_counts:
-                    for col in sorted(bin_counts, key=lambda c: int(c.split("_")[0][3:])):
-                        bin_label = col.split("_")[0].capitalize()
-                        text_lines.append(f"{bin_label} n={bin_counts[col]}")
-                else:
-                    text_lines.append(f"n={n}")
+                text_lines.extend(_count_lines(stats.get("bin_counts", {}), n))
                 if rh_data is not None and "shower_on" in stats:
                     avg_rh = _get_rh_at_shower_on(stats["shower_on"], rh_data)
                     if not np.isnan(avg_rh):
@@ -1356,10 +1445,17 @@ def plot_emission_etotal_by_showerhead_boxplot(
                 )
 
         # Categorical x-axis: show only positions that have data or are defined
-        x_tick_positions = [cfg[0] for cfg in SHOWERHEAD_CONFIGS.values()]
-        x_tick_labels = [cfg[1] for cfg in SHOWERHEAD_CONFIGS.values()]
+        x_tick_positions = [cfg[0] for cfg in SHOWERHEAD_POSITIONS.values()]
+        x_tick_labels = [cfg[1] for cfg in SHOWERHEAD_POSITIONS.values()]
         ax.set_xticks(x_tick_positions)
-        ax.set_xticklabels(x_tick_labels, fontsize=FONT_SIZE_TICK - 1)
+        # The longest label is "Single Narrow" at 13 characters; shrink the
+        # tick text when the width cap leaves less than about 1.45 in per
+        # position, so adjacent labels do not run together.
+        inches_per_pos = sh_fig_width / max(n_sh_positions, 1)
+        tick_size = FONT_SIZE_TICK - 1
+        if inches_per_pos < 1.45:
+            tick_size = max(FONT_SIZE_TICK - 4, tick_size * inches_per_pos / 1.45)
+        ax.set_xticklabels(x_tick_labels, fontsize=tick_size)
         ax.set_xlim(-0.5, max(x_tick_positions) + 0.5)
 
         ax.set_xlabel("Configuration", fontsize=FONT_SIZE_LABEL)

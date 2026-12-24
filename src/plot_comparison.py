@@ -154,6 +154,30 @@ def _draw_categorical_comparison_boxplot(
     if work_df.empty:
         return
 
+    # Only groups with at least one event take a slot: an empty slot is half
+    # an axis of white space (2026-12-23).
+    populated_keys = [
+        gk for gk, _, _ in group_defs if not work_df[work_df["_cmp_group"] == gk].empty
+    ]
+    if len(populated_keys) < len(group_defs):
+        dropped = [gk for gk, _, _ in group_defs if gk not in populated_keys]
+        print(f"    Groups with no events, left off the axis: {', '.join(dropped)}")
+    group_defs = [g for g in group_defs if g[0] in populated_keys]
+    if not group_defs:
+        return
+    if compare_keys is not None:
+        # A pair that names a dropped group cannot be tested; when the
+        # reference itself has no events, fall back to neighbouring pairs.
+        kept = [
+            pair
+            for pair in compare_keys
+            if pair[0] in populated_keys and pair[1] in populated_keys
+        ]
+        if kept:
+            compare_keys = kept
+        else:
+            survivors = [gk for gk, _, _ in group_defs]
+            compare_keys = list(zip(survivors, survivors[1:])) or None
     x_pos = {gk: i for i, (gk, _, _) in enumerate(group_defs)}
     tick_label_map = {gk: lbl for gk, lbl, _ in group_defs}
     n_pos = len(group_defs)
@@ -292,7 +316,9 @@ def _draw_categorical_comparison_boxplot(
                     med.set_color(BOXPLOT_CONFIG["median_color"])
                     med.set_linewidth(BOXPLOT_CONFIG["median_linewidth"])
 
-            # Annotations above each group
+            # Annotations above each group. label_tops records where each
+            # text block ends so the significance markers clear it.
+            label_tops: dict = {}
             if annot_stats:
                 y_min, y_max = ax.get_ylim()
                 y_rng = y_max - y_min
@@ -308,10 +334,16 @@ def _draw_categorical_comparison_boxplot(
                         avg_rh = _get_rh_at_shower_on(stats["shower_on"], rh_data)
                         if not np.isnan(avg_rh):
                             lines.append(f"RH={sf.fmt_fig(avg_rh, fallback='.0f')}%")
+                    text = "\n".join(lines)
+                    label_tops[xp] = (
+                        max_val
+                        + offset
+                        + (text.count("\n") + 1) * 0.034 * (y_max - y_min)
+                    )
                     ax.text(
                         xp,
                         max_val + offset,
-                        "\n".join(lines),
+                        text,
                         ha="center",
                         va="bottom",
                         fontsize=FONT_SIZE_ANNOTATION,
@@ -338,6 +370,21 @@ def _draw_categorical_comparison_boxplot(
             reference_keys = {first for first, _ in tested_pairs}
             reference_style = len(tested_pairs) > 2 and len(reference_keys) == 1
             flat = lambda text: str(text).replace(chr(10), " ")
+
+            def group_top(group_key: str) -> float:
+                """Highest plotted value for one group across the shown bins."""
+                tops = [
+                    work_df.loc[
+                        work_df["_cmp_group"] == group_key,
+                        cfg["col_template"].format(n=b, source=source),
+                    ].max()
+                    for b in group_bins
+                    if cfg["col_template"].format(n=b, source=source) in work_df.columns
+                ]
+                data_top = float(np.nanmax(tops)) if tops else float("nan")
+                label_top = label_tops.get(x_pos[group_key], float("nan"))
+                return float(np.nanmax([data_top, label_top]))
+
             brackets = []
             marker_groups = {}
             for first_key, second_key in tested_pairs:
@@ -371,19 +418,7 @@ def _draw_categorical_comparison_boxplot(
                             second_key,
                             {
                                 "x": x_pos[second_key],
-                                "top": float(
-                                    np.nanmax(
-                                        [
-                                            work_df.loc[
-                                                work_df["_cmp_group"] == second_key,
-                                                cfg["col_template"].format(n=b, source=source),
-                                            ].max()
-                                            for b in group_bins
-                                            if cfg["col_template"].format(n=b, source=source)
-                                            in work_df.columns
-                                        ]
-                                    )
-                                ),
+                                "top": group_top(second_key),
                                 "tests": [],
                             },
                         )
@@ -395,6 +430,11 @@ def _draw_categorical_comparison_boxplot(
                                 "x_2": x_pos[second_key],
                                 "p": result["p"],
                                 "color": color,
+                                "base": float(
+                                    np.nanmax(
+                                        [group_top(first_key), group_top(second_key)]
+                                    )
+                                ),
                             }
                         )
             if reference_style:
@@ -498,12 +538,12 @@ def _run_comparison_family(
 SPRAY_PATTERN_GROUP_DEFS: "List[_GroupDef]" = [
     (
         "Wide",
-        "Pepco\nWide",
+        config_label("Pepco", "Wide"),
         lambda ck: "_Pepco_Wide_BathDoorOpen_" in ck and "_FanOff" in ck and "_Mannequin" not in ck,
     ),
     (
         "Narrow",
-        "Pepco\nNarrow",
+        config_label("Pepco", "Narrow"),
         lambda ck: (
             "_Pepco_Narrow_BathDoorOpen_" in ck and "_FanOff" in ck and "_Mannequin" not in ck
         ),
